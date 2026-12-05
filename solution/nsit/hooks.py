@@ -226,6 +226,9 @@ def user_prompt(data):
 
 
 # ------------------------------------------------------------------ PreToolUse
+_native_path = P.native_path
+
+
 def is_own_command(command):
     """True when the shell command only runs this plugin's nsit (no pipes, chains, redirects or substitutions)."""
     if "`" in command or "$(" in command or "\n" in command:
@@ -242,10 +245,14 @@ def is_own_command(command):
         if t and all(ch in "();<>|&" for ch in t):
             return False
     first, rest = tokens[0], tokens[1:]
-    if first in ("python3", "python") and rest:
-        first, rest = rest[0], rest[1:]
+    if first in ("python3", "python", "py", "sh", "bash") and rest:
+        if first == "py" and rest[0].startswith("-"):
+            rest = rest[1:]
+        if rest:
+            first, rest = rest[0], rest[1:]
     if "replay" in rest:
         return False  # replay runs claude and uses the person's usage: they approve it themselves
+    first = _native_path(first)
     try:
         return os.path.realpath(first) == os.path.realpath(NSIT)
     except (OSError, ValueError):
@@ -440,7 +447,8 @@ def pre_tool(data):
             c = counts.setdefault(w["id"], {"breaks": 0, "blocked": 0})
             for old in ("where", "line", "item"):
                 c.pop(old, None)
-            c.update(written.record(w))
+            if "source" not in c or c["source"].get("where") != w["where"]:
+                c.update(written.record(w, root))  # git blame only when the line is new or moved
             if w["strict"] or c["breaks"] >= 1:
                 c["blocked"] += 1
                 deny.append(w)
@@ -686,7 +694,9 @@ HANDLERS = {
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
     try:
-        raw = sys.stdin.read()
+        buf = getattr(sys.stdin, "buffer", None)
+        # Claude Code sends UTF-8 JSON whatever the locale (cp1252 on Windows): read bytes, decode as UTF-8.
+        raw = buf.read().decode("utf-8", "replace") if buf is not None else sys.stdin.read()
         data = json.loads(raw) if raw.strip() else {}
         HANDLERS[argv[0]](data)
     except Exception as exc:  # never break the session

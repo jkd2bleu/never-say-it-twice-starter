@@ -128,7 +128,7 @@ def recent_failures(root, max_age=3 * 3600):
         if time.time() - os.path.getmtime(path) > max_age:
             break
         try:
-            with open(path) as fh:
+            with open(path, encoding="utf-8") as fh:
                 fails = json.load(fh).get("failures") or []
         except (OSError, ValueError):
             continue
@@ -274,6 +274,14 @@ def cmd_check(args, store):
     return 0
 
 
+def _utf8_arg(a):
+    """Arguments are UTF-8 (Claude writes them so), but a C/POSIX locale decodes them as ASCII with surrogates."""
+    try:
+        return a.encode(sys.getfilesystemencoding() or "utf-8", "surrogateescape").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return a
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="nsit", description="Keep the project's rules: why, who, where, until.")
     ap.add_argument("--project", help="project folder (default: the git top level)")
@@ -330,6 +338,8 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true", help="retire the rules whose condition is met")
     sub.add_parser("render", help="rewrite the instruction files from the store")
 
+    if argv is None:
+        argv = [_utf8_arg(a) for a in sys.argv[1:]]
     args = ap.parse_args(argv)
     if not args.cmd:
         ap.print_help()

@@ -91,7 +91,8 @@ def _prepare(copy, rule_id, keep):
 
 
 def _launch(copy, prompt, model, max_turns):
-    claude = os.environ.get("NSIT_CLAUDE", "claude")
+    # shutil.which finds claude.exe / claude.cmd on Windows (PATHEXT), so Popen can start it without a shell.
+    claude = os.environ.get("NSIT_CLAUDE") or shutil.which("claude") or "claude"
     env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", ENABLE_CLAUDEAI_MCP_SERVERS="false",
                CLAUDE_PROJECT_DIR=copy)
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)

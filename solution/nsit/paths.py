@@ -54,10 +54,18 @@ def matches(pattern, rel):
     return bool(glob_re(pattern).match(rel))
 
 
+def native_path(p, windows=None):
+    """Git Bash writes C:/x as /c/x; on Windows turn it back into C:/x so it compares with real paths."""
+    windows = os.name == "nt" if windows is None else windows
+    m = re.match(r"^/([a-zA-Z])/(.*)$", p or "")
+    return "%s:/%s" % (m.group(1).upper(), m.group(2)) if windows and m else p
+
+
 def rel_to(root, path):
     """A path relative to the project, or None when it is outside it."""
     if not path:
         return None
+    path = native_path(path)
     full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
     root = os.path.realpath(root)
     if full != root and not full.startswith(root + os.sep):

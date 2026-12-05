@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" session-start",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/launch\" hooks/run.py session-start",
             "timeout": 30
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" user-prompt",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/launch\" hooks/run.py user-prompt",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" pre-tool",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/launch\" hooks/run.py pre-tool",
             "timeout": 10
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" post-tool",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/launch\" hooks/run.py post-tool",
             "timeout": 10
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" post-failure",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/launch\" hooks/run.py post-failure",
             "timeout": 10
           }
         ]
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\" stop",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/launch\" hooks/run.py stop",
             "timeout": 10
           }
         ]

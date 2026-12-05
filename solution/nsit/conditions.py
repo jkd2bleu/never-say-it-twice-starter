@@ -72,13 +72,13 @@ def _project_version(root):
     pj = os.path.join(root, "package.json")
     if os.path.exists(pj):
         try:
-            with open(pj) as fh:
+            with open(pj, encoding="utf-8") as fh:
                 return json.load(fh).get("version")
         except (OSError, ValueError):
             pass
     pp = os.path.join(root, "pyproject.toml")
     if os.path.exists(pp):
-        with open(pp) as fh:
+        with open(pp, encoding="utf-8") as fh:
             m = re.search(r'^version\s*=\s*"([^"]+)"', fh.read(), re.M)
             if m:
                 return m.group(1)

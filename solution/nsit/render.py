@@ -77,14 +77,17 @@ def claude_md_section(rules):
 
 
 def _write_if_changed(path, content):
-    old = None
+    """Write UTF-8, keeping the file's own line endings (\n by default, \r\n if it already used them)."""
+    old, newline = None, "\n"
     if os.path.exists(path):
-        with open(path) as fh:
-            old = fh.read()
+        with open(path, encoding="utf-8", newline="") as fh:
+            raw = fh.read()
+        newline = "\r\n" if "\r\n" in raw else "\n"
+        old = raw.replace("\r\n", "\n")
     if old == content:
         return False
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8", newline=newline) as fh:
         fh.write(content)
     return True
 
@@ -93,7 +96,7 @@ def render_claude_md(root, rules):
     path = os.path.join(root, "CLAUDE.md")
     text = ""
     if os.path.exists(path):
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             text = fh.read()
     pattern = re.compile(re.escape(START) + r".*?" + re.escape(END), re.S)
     if rules:
@@ -185,7 +188,7 @@ def render(store):
     changed = []
     if render_claude_md(root, [r for r in active if not r.get("paths") and not r.get("when")]):
         changed.append("CLAUDE.md")
-    changed += [os.path.relpath(p, root) for p in render_scoped(root, [r for r in active if r.get("paths")])]
+    changed += [os.path.relpath(p, root).replace(os.sep, "/") for p in render_scoped(root, [r for r in active if r.get("paths")])]
     if render_moments(root, [r for r in active if r.get("when") and not r.get("paths")]):
         changed.append(MOMENTS)
     return changed

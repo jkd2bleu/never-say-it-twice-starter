@@ -63,11 +63,11 @@ class Repo(object):
             out = []
             for dirpath, dirnames, filenames in os.walk(self.root):
                 dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-                rel = os.path.relpath(dirpath, self.root)
+                rel = os.path.relpath(dirpath, self.root).replace(os.sep, "/")
                 for d in dirnames:
-                    out.append(os.path.normpath(os.path.join(rel, d)) + "/")
+                    out.append(os.path.normpath(os.path.join(rel, d)).replace(os.sep, "/") + "/")
                 for f in filenames:
-                    out.append(os.path.normpath(os.path.join(rel, f)))
+                    out.append(os.path.normpath(os.path.join(rel, f)).replace(os.sep, "/"))
                 if len(out) > 50000:
                     break
             self._files = out
@@ -81,9 +81,9 @@ class Repo(object):
                 if "node_modules" in pj:
                     continue
                 try:
-                    with open(pj) as fh:
+                    with open(pj, encoding="utf-8") as fh:
                         for name in (json.load(fh).get("scripts") or {}):
-                            self._scripts.setdefault(name, os.path.relpath(pj, self.root))
+                            self._scripts.setdefault(name, os.path.relpath(pj, self.root).replace(os.sep, "/"))
                 except (OSError, ValueError, AttributeError):
                     continue
         return self._scripts
@@ -97,7 +97,7 @@ class Repo(object):
             mk = os.path.join(self.root, "Makefile")
             if os.path.exists(mk):
                 self._targets = set()
-                with open(mk, errors="ignore") as fh:
+                with open(mk, errors="ignore", encoding="utf-8") as fh:
                     for line in fh:
                         m = re.match(r"^([A-Za-z0-9_.-]+)\s*:(?!=)", line)
                         if m:
@@ -109,7 +109,7 @@ class Repo(object):
             path = os.path.join(self.root, name)
             if os.path.exists(path):
                 out = set()
-                with open(path, errors="ignore") as fh:
+                with open(path, errors="ignore", encoding="utf-8") as fh:
                     for line in fh:
                         m = re.match(r"^@?([A-Za-z0-9_-]+)(\s+[^:=]*)?:(?!=)", line)
                         if m:
@@ -123,12 +123,12 @@ class Repo(object):
         for name in ("tox.ini",):
             path = os.path.join(self.root, name)
             if os.path.exists(path):
-                with open(path, errors="ignore") as fh:
+                with open(path, errors="ignore", encoding="utf-8") as fh:
                     text = fh.read()
         if text is None:
             pp = os.path.join(self.root, "pyproject.toml")
             if os.path.exists(pp):
-                with open(pp, errors="ignore") as fh:
+                with open(pp, errors="ignore", encoding="utf-8") as fh:
                     t = fh.read()
                 if "[tool.tox" in t:
                     text = t
@@ -151,7 +151,7 @@ class Repo(object):
         path = os.path.join(self.root, "noxfile.py")
         if not os.path.exists(path):
             return None
-        with open(path, errors="ignore") as fh:
+        with open(path, errors="ignore", encoding="utf-8") as fh:
             text = fh.read()
         out = set(re.findall(r"@nox\.session[^\n]*\n(?:@[^\n]*\n)*def\s+([A-Za-z0-9_]+)", text))
         out |= set(re.findall(r"@nox\.session\([^)]*name\s*=\s*['\"]([^'\"]+)", text))
@@ -412,7 +412,7 @@ def check_files(root, repo):
     out = []
     for path in instruction_files(root):
         try:
-            with open(path, errors="ignore") as fh:
+            with open(path, errors="ignore", encoding="utf-8") as fh:
                 lines = fh.read().split("\n")
         except OSError:
             continue
@@ -430,7 +430,7 @@ def check_files(root, repo):
             if inside or in_fence:
                 continue
             for problem, hint in check_text(line, repo):
-                out.append({"rule": None, "where": "%s:%d" % (os.path.relpath(path, root), i),
+                out.append({"rule": None, "where": "%s:%d" % (os.path.relpath(path, root).replace(os.sep, "/"), i),
                             "problem": problem, "hint": hint, "line": line.strip()})
     return out
 
@@ -440,7 +440,7 @@ def handwritten_lines(root, files=None):
     out = []
     for path in (files if files is not None else instruction_files(root)):
         try:
-            with open(path, errors="ignore") as fh:
+            with open(path, errors="ignore", encoding="utf-8") as fh:
                 lines = fh.read().split("\n")
         except OSError:
             continue
@@ -457,7 +457,7 @@ def handwritten_lines(root, files=None):
             text = re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", line).strip()
             if inside or in_fence or len(text) < 12 or text.startswith(("#", "<!--", "|", "---")):
                 continue
-            out.append(("%s:%d" % (os.path.relpath(path, root), i), text))
+            out.append(("%s:%d" % (os.path.relpath(path, root).replace(os.sep, "/"), i), text))
     return out
 
 

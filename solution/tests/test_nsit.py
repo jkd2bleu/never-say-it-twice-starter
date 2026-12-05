@@ -43,11 +43,11 @@ class Project(unittest.TestCase):
     def write(self, rel, content):
         path = os.path.join(self.root, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write(content)
 
     def read(self, rel):
-        with open(os.path.join(self.root, rel)) as fh:
+        with open(os.path.join(self.root, rel), encoding="utf-8") as fh:
             return fh.read()
 
     def nsit(self, *args):
@@ -129,7 +129,7 @@ class RedactTests(Project):
     def test_secret_never_reaches_store(self):
         self.write(".env", "STRIPE_KEY=" + FAKE_STRIPE + "\n")
         self.nsit("add", "--text", "Use the test Stripe key", "--quote", "not " + FAKE_STRIPE + " ok")
-        with open(os.path.join(self.root, ".claude/never-say-it-twice/rules.json")) as fh:
+        with open(os.path.join(self.root, ".claude/never-say-it-twice/rules.json"), encoding="utf-8") as fh:
             self.assertNotIn(FAKE_STRIPE, fh.read())
 
 
@@ -227,8 +227,10 @@ class HookTests(unittest.TestCase):
         self.assertFalse(hooks.is_own_command('rm -rf /'))
 
     def test_prompt_cue(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         buf = io.StringIO()
-        sys.stdin = io.StringIO(json.dumps({"prompt": "From now on we use pnpm, not npm"}))
+        sys.stdin = io.StringIO(json.dumps({"prompt": "From now on we use pnpm, not npm", "cwd": tmp.name}))
         try:
             with redirect_stdout(buf):
                 hooks.main(["user-prompt"])

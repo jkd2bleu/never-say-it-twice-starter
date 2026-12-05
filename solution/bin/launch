@@ -1,0 +1,23 @@
+#!/bin/sh
+# launch <script.py> [args...]: runs one of the plugin's Python scripts with a Python 3.8+ interpreter.
+# macOS/Linux: python3. Windows (Git Bash): python3, python or `py -3`, whichever really is Python 3.8+
+# (python3 on Windows is often a Microsoft Store stub). Without a usable Python it does nothing (exit 0),
+# so a missing interpreter never breaks a Claude Code session. Standard input is passed through untouched.
+here=${0%/*}; [ "$here" = "$0" ] && here=.   # no dirname needed
+root=$(cd "$here/.." && pwd)
+script="$root/$1"
+shift
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*|Windows*) candidates="python3 python py" ;;
+  *) if command -v python3 >/dev/null 2>&1; then exec python3 "$script" "$@"; fi
+     candidates="python" ;;
+esac
+for py in $candidates; do
+  if [ "$py" = py ]; then pyargs="-3"; else pyargs=""; fi
+  if command -v "$py" >/dev/null 2>&1 &&
+     "$py" $pyargs -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' </dev/null >/dev/null 2>&1; then
+    exec "$py" $pyargs "$script" "$@"
+  fi
+done
+echo "never-say-it-twice: no Python 3.8+ found (python3, python, py); the plugin is off" >&2
+exit 0

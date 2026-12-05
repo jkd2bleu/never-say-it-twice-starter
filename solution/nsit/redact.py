@@ -70,7 +70,7 @@ def env_file_values(root):
             if re.search(r"\.(example|sample|template|dist)$", name):
                 continue
             try:
-                with open(os.path.join(dirpath, name), "r", errors="ignore") as fh:
+                with open(os.path.join(dirpath, name), "r", errors="ignore", encoding="utf-8") as fh:
                     for line in fh:
                         m = re.match(r"\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*=\s*(.*)$", line)
                         if not m:

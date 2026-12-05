@@ -22,7 +22,7 @@ def ensure_ignored(root):
     path = os.path.join(root, STORE_DIR, ".gitignore")
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write("# Per-session scratch state of never-say-it-twice\nstate/\n")
 
 
@@ -49,16 +49,20 @@ class Session(object):
                      "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         if os.path.exists(self.path):
             try:
-                with open(self.path) as fh:
+                with open(self.path, encoding="utf-8") as fh:
                     self.data.update(json.load(fh))
             except (OSError, ValueError):
                 pass
 
     def save(self):
-        ensure_ignored(self.root)
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        with open(self.path, "w") as fh:
-            json.dump(self.data, fh, indent=1)
+        """Best effort: scratch state must never stop a hook from answering (read-only checkout, full disk...)."""
+        try:
+            ensure_ignored(self.root)
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(self.data, fh, indent=1)
+        except OSError:
+            pass
 
     def not_shown(self, ids):
         new = [i for i in ids if i not in self.data["shown"]]

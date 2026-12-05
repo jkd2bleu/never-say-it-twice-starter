@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 
 STORE_DIR = os.path.join(".claude", "never-say-it-twice")
 STORE_FILE = os.path.join(STORE_DIR, "rules.json")
@@ -67,7 +68,7 @@ class Store(object):
         self.path = os.path.join(root, STORE_FILE)
         self.data = {"version": 1, "next_id": 1, "rules": [], "events": []}
         if os.path.exists(self.path):
-            with open(self.path) as fh:
+            with open(self.path, encoding="utf-8") as fh:
                 loaded = json.load(fh)
             self.data.update(loaded)
             self.data.setdefault("events", [])
@@ -163,10 +164,17 @@ class Store(object):
             r["applies"] = applies(r)
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path), prefix=".rules.")
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:  # same bytes on every OS (shared in git)
             json.dump(self.data, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
-        os.replace(tmp, self.path)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, self.path)
+                break
+            except PermissionError:  # Windows: another hook has the file open for a moment
+                if attempt == 9:
+                    raise
+                time.sleep(0.05)
 
 
 def applies(rule):

@@ -32,7 +32,14 @@ Then restart Claude Code in your project. To try it without installing, from a c
 ./try-plugin ~/some-project
 ```
 
-Needs: macOS or Linux, `python3` (3.8 or newer) and `git` on the PATH. Nothing else is installed.
+Needs Python 3.8 or newer and `git`. Nothing else is installed.
+
+| Platform | What it needs |
+|---|---|
+| macOS, Linux | `python3` and `git` on the PATH, and `sh` (always there). |
+| Windows | Git for Windows (its Git Bash runs the hooks, and Claude Code's Bash tool needs it too) and Python 3.8+ as `python`, `python3` or the `py` launcher. The plugin's launcher finds whichever really is Python 3 (it skips the Microsoft Store `python3` stub). |
+
+Without a usable Python the hooks stay silent rather than break the session.
 
 ## What you will see
 
@@ -112,7 +119,8 @@ solution/
   .claude-plugin/plugin.json
   hooks/hooks.json                SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop
   hooks/run.py                    entry point for all hooks
-  bin/nsit                        the rule command
+  bin/launch                      finds Python 3.8+ (python3 / python / py) and runs a plugin script
+  bin/nsit, bin/nsit.py           the rule command
   skills/remember/SKILL.md        how to keep a good rule
   nsit/                           store, render, conditions, stale, redact, paths, session, hooks, cli
   tests/                          unit tests: python3 -m unittest discover -s solution/tests
@@ -123,6 +131,8 @@ demo/
   TRY-IT.md                       a 10-minute walk through by hand, in a normal interactive session
   VIDEO-SCRIPT.md                 the demo video, scene by scene
   dry-run.sh, check-dry-run.py    plays the video script with real sessions and checks each scene
+  judge-kept.py                   a model grades what was kept (why, source, where), like the final round
+  linux-check.sh                  unit tests and a hook session inside a Linux container
 ```
 
 Hooks never break a session: any error is caught, logged to stderr, and the hook answers nothing. Each hook takes well under a second on a normal repo.
@@ -142,15 +152,19 @@ Beyond the six jobs:
 - Deciding *what* is worth keeping is Claude's call, guided by the hooks and the skill. A rule said in a way the hooks don't recognise may still be missed; saying "remember this" always works.
 - End conditions are checked at session start, not in the middle of a session.
 - Block patterns are as good as the regex Claude writes; the skill asks for narrow ones.
+- The cues that spot a decision in a message ("from now on", "never", "we decided"…) are English. In other languages Claude still keeps rules through the skill and the session-start note, but the per-message nudge doesn't fire.
+- On Windows the plugin needs Git Bash; with PowerShell only, its hooks can't run.
 - Hand-written lines are read with simple patterns (a negation followed by something in backticks). A line phrased differently isn't watched, and one that names a command loosely can block more than meant; the block message quotes the line so the person can reword it.
 - Stale checks know paths, npm/pnpm/yarn/bun scripts, make targets, just recipes, tox environments, nox sessions and the project's own `python -m` modules. Other tools (cargo aliases, gradle tasks, poetry scripts…) are only checked for the paths they name.
 
 ## How it was tested
 
-- **Unit tests:** 55, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules and replay (`python3 -m unittest discover -s solution/tests`).
+- **Unit tests:** 65, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules, replay and the cross-platform behaviour (`python3 -m unittest discover -s solution/tests`).
 - **Scenario runs:** `demo/run-scenarios.sh` plays 11 fresh sessions (only this plugin loaded, like `./try-plugin`) on the bookshelf sample project and `demo/check-run.py` scores 18 checks across the six jobs. Three runs in parallel passed 53 of 54 checks; the miss (recalling a folder-only rule when asked "what rules do we have?") was fixed. The latest full run passed 18 of 18.
-- **Graded like the final round:** the scenario run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Last two rounds: 57 of 57 checks across the three tries each time, 15 of 15 kept rules with all three, judge scores 9, 9, 9 and then 9, 9, 10 out of 10, no duplicates, contradictions or secrets.
-- **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed.
+- **Graded like the final round:** the scenario run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Last three rounds: 57 of 57 checks across the three tries each time, 15 of 15 kept rules with all three, judge scores between 9 and 10 out of 10, no duplicates, contradictions or secrets.
+- **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed (twice).
+- **Linux:** the unit tests and a hook session end to end (through the launcher, the way Claude Code calls it) in containers with Python 3.8 and 3.13 on Debian (`dash` as `sh`) and Python 3.12 on Alpine (BusyBox `sh`): 65 of 65 tests on each (`demo/linux-check.sh`).
+- **Windows:** not run on a Windows machine. What is Windows-specific is tested under simulated conditions: the launcher with a fake Git Bash `uname`, a Microsoft Store `python3` stub, `python` only and `py` only; Git Bash paths (`/c/Users/...`); a non-UTF-8 locale (all files and hook input are read and written as UTF-8, and command-line arguments are re-read as UTF-8); and `\r\n` files keeping their line endings.
 - **A real project:** a copy of [psf/requests](https://github.com/psf/requests) with a team `CLAUDE.md` holding three stale lines and two hand-written prohibitions. In five sessions the stale lines were found (with `session.py` → `sessions.py` suggested) and fixed, a "never `print()` in `src/requests/`" decision was kept for that folder with a block, an edit to the protected `packages.py` was blocked by the hand-written line, the next session used the logger, and recall listed both kinds of rules.
 
 ## Claude Code configuration used to build it

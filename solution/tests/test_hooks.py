@@ -135,9 +135,19 @@ class WrittenRuleTests(HookProject):
         self.assertIn("Never run `npm install`", reason)
         self.assertIn("--block-bash", reason)
         kept = list(Store(self.root).data["watched"].values())[0]
-        self.assertEqual(kept["source"], {"kind": "hand-written", "where": "CLAUDE.md:3"})
+        self.assertEqual(kept["source"], {"kind": "hand-written", "where": "CLAUDE.md:3"})  # not committed: no author
         self.assertIn("npm install", kept["applies"])
         self.assertTrue(kept["why"])
+
+    def test_written_rule_source_names_its_author_from_git(self):
+        sh = __import__("test_nsit").sh
+        self.write("CLAUDE.md", "# Team\n\n- Never run `yarn`: we use pnpm workspaces.\n")
+        sh(self.root, "git", "add", "CLAUDE.md")
+        sh(self.root, "git", "commit", "-qm", "team rules")
+        self.assertEqual(decision(self.bash("yarn add x")), "deny")
+        src = list(Store(self.root).data["watched"].values())[0]["source"]
+        self.assertEqual(src["by"], "Test Dev")
+        self.assertRegex(src["on"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertEqual(decision(self.bash('%s add --text "x" --block-bash "npm install"' % hooks.NSIT)), "allow")
 
     def test_conditional_written_rule_reminds_then_blocks(self):
@@ -195,7 +205,7 @@ class ScopeTests(HookProject):
 FAKE_CLAUDE = r"""#!/usr/bin/env python3
 # Stands in for `claude -p` in tests: uses pnpm only when the project's CLAUDE.md says so.
 import json, os
-says = "pnpm" in open("CLAUDE.md").read() if os.path.exists("CLAUDE.md") else False
+says = "pnpm" in open("CLAUDE.md", encoding="utf-8").read() if os.path.exists("CLAUDE.md") else False
 cmd = "pnpm add left-pad" if says else "npm install left-pad"
 print(json.dumps({"type": "assistant", "message": {"content": [
     {"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}}))
@@ -206,7 +216,7 @@ class ReplayTests(HookProject):
     def setUp(self):
         super().setUp()
         self.fake = os.path.join(self.root, "..", os.path.basename(self.root) + "-fake-claude")
-        with open(self.fake, "w") as fh:
+        with open(self.fake, "w", encoding="utf-8") as fh:
             fh.write(FAKE_CLAUDE)
         os.chmod(self.fake, 0o755)
         os.environ["NSIT_CLAUDE"] = self.fake
@@ -372,7 +382,7 @@ class FailureTests(HookProject):
                   error="password hunter2hunter2 rejected")
         state_dir = os.path.join(self.root, ".claude/never-say-it-twice/state")
         for name in os.listdir(state_dir):
-            with open(os.path.join(state_dir, name)) as fh:
+            with open(os.path.join(state_dir, name), encoding="utf-8") as fh:
                 self.assertNotIn("hunter2hunter2", fh.read())
         self.assertIn("state/", self.read(".claude/never-say-it-twice/.gitignore"))
 

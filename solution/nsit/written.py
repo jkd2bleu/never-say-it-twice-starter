@@ -69,12 +69,37 @@ def reason_of(line):
     return reason if len(reason) >= 8 and "`" not in reason[:2] else None
 
 
-def record(w):
+def blame(root, where):
+    """Who wrote a line and when, from git (`CLAUDE.md:12` -> {"by": "Sam", "on": "2026-12-05"}), if committed."""
+    import datetime
+    import subprocess
+    path, _, line = where.rpartition(":")
+    try:
+        out = subprocess.run(["git", "-C", root, "blame", "--porcelain", "-L", "%s,%s" % (line, line), "--", path],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    if out.returncode != 0:
+        return {}
+    by = re.search(r"^author (.+)$", out.stdout, re.M)
+    when = re.search(r"^author-time (\d+)$", out.stdout, re.M)
+    if not by or by.group(1) == "Not Committed Yet":
+        return {}
+    info = {"by": by.group(1).strip()}
+    if when:
+        info["on"] = datetime.datetime.fromtimestamp(int(when.group(1)), datetime.timezone.utc).strftime("%Y-%m-%d")
+    return info
+
+
+def record(w, root=None):
     """What the store keeps about a watched hand-written rule: what, why, where it came from, where it applies."""
+    source = {"kind": "hand-written", "where": w["where"]}
+    if root:
+        source.update(blame(root, w["where"]))
     return {
         "rule": w["line"],
         "why": reason_of(w["line"]) or "stated in %s without a reason" % w["where"].split(":")[0],
-        "source": {"kind": "hand-written", "where": w["where"]},
+        "source": source,
         "applies": ("shell commands matching `%s`" % w["item"]) if w["kind"] == "bash" else ("edits to `%s`" % w["item"]),
         "enforced": "blocked from the first break" if w["strict"] else "reminded once, then blocked",
     }
