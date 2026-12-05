@@ -84,6 +84,15 @@ class StoreTests(Project):
         store = Store(self.root)
         self.assertEqual(store.get("r1")["replaced_by"], "r2")
 
+    def test_replacement_keeps_the_earlier_reason_and_every_record_states_scope(self):
+        self.nsit("add", "--text", "Prices in integer cents", "--why", "floats caused rounding bugs", "--topic", "money")
+        self.nsit("add", "--text", "Prices in integer cents; percentages may be decimals", "--why",
+                  "percentages are rates, not money", "--topic", "money")
+        r = Store(self.root).get("r2")
+        self.assertIn("percentages are rates", r["why"])
+        self.assertIn("earlier reason, from r1: floats caused rounding bugs", r["why"])
+        self.assertEqual(Store(self.root).get("r1")["applies"], "whole project")
+
     def test_replace_keeps_unspecified_fields(self):
         self.nsit("add", "--text", "Keep handlers thin", "--paths", "src/api/**", "--why", "testability")
         self.nsit("replace", "r1", "--text", "Keep handlers under 50 lines")

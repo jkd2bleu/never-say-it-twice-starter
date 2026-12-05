@@ -57,6 +57,29 @@ def _is_path(item):
     return " " not in item and ("/" in item or item.endswith("/")) and not item.startswith(("http", "-"))
 
 
+_REASON = re.compile(r"(?:\bbecause\b|\bsince\b|\bso that\b|:\s|;\s|\s[-–—]\s)\s*(.+)$", re.I)
+
+
+def reason_of(line):
+    """The reason a hand-written line gives for itself, if any (text after "because", ":", ";" or a dash)."""
+    m = _REASON.search(line)
+    if not m:
+        return None
+    reason = m.group(1).strip().rstrip(".")
+    return reason if len(reason) >= 8 and "`" not in reason[:2] else None
+
+
+def record(w):
+    """What the store keeps about a watched hand-written rule: what, why, where it came from, where it applies."""
+    return {
+        "rule": w["line"],
+        "why": reason_of(w["line"]) or "stated in %s without a reason" % w["where"].split(":")[0],
+        "source": {"kind": "hand-written", "where": w["where"]},
+        "applies": ("shell commands matching `%s`" % w["item"]) if w["kind"] == "bash" else ("edits to `%s`" % w["item"]),
+        "enforced": "blocked from the first break" if w["strict"] else "reminded once, then blocked",
+    }
+
+
 def command_regex(cmd):
     words = [re.escape(w) for w in cmd.split()]
     return r"(^|[;&|(]\s*|\s)" + r"\s+".join(words) + r"(\s|$|;|&|\|)"

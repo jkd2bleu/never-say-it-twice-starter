@@ -166,7 +166,7 @@ _STRONG_RE = re.compile(
     r"let'?s (always|never|keep)|the rule is|our convention|until|for now|leave .{1,60} alone|don'?t touch|"
     r"remember( that|:)|keep in mind|instead of|rather than|not .{1,30} anymore)\b", re.I)
 
-PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with the reason they gave (or the one you can infer, say so), --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --block-bash/--block-path/--block-content (with --instead) when it forbids a concrete command, files, or code: a hook then denies the action. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
+PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with why the rule exists, i.e. what goes wrong without it (their reason, or the one you infer: say so), not how it came up, --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --block-bash/--block-path/--block-content (with --instead) when it forbids a concrete command, files, or code: a hook then denies the action. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
 
 AGAIN_NOTE = """never-say-it-twice: the person says a rule was broken again. A reminder was not enough, so block the action: if a kept rule covers it, run `{nsit} block <id> --bash "<regex of the command>"` (or --path "<glob>" for files it may not touch, or --content "<regex>" for code that may not be added to the rule's files) with --instead "<the right way>"; if no rule covers it yet, `add` it with --block-bash/--block-path/--block-content. Then fix what was done wrong."""
 
@@ -193,6 +193,13 @@ def user_prompt(data):
         parts.append(PROMPT_NOTE.format(nsit=nsit_cmd()))
     probs = prompt_problems(prompt, root)
     if probs:
+        sess = Session(root, data.get("session_id"))
+        for p_, h_ in probs:
+            said = re.search(r"`([^`]+)`", p_)
+            sess.data["failures"] = (sess.data["failures"] + [{
+                "command": said.group(1) if said else p_[:80], "error": p_[:200], "resolved_by": None,
+                "telling": True, "from_message": True}])[-20:]
+        sess.save()
         parts.append("never-say-it-twice: the message names something this repo doesn't have:\n%s\nTell the person, use "
                      "the right one, and keep it so the next session knows: %s add --kind failure --text \"<use this, "
                      "not that>\" --why \"<what doesn't exist>\"" % ("\n".join(
@@ -430,9 +437,10 @@ def pre_tool(data):
         counts = store.data.setdefault("watched", {})
         deny = []
         for w in hits:
-            c = counts.setdefault(w["id"], {"where": w["where"], "line": w["line"], "item": w["item"], "breaks": 0,
-                                             "blocked": 0})
-            c["where"], c["line"] = w["where"], w["line"]
+            c = counts.setdefault(w["id"], {"breaks": 0, "blocked": 0})
+            for old in ("where", "line", "item"):
+                c.pop(old, None)
+            c.update(written.record(w))
             if w["strict"] or c["breaks"] >= 1:
                 c["blocked"] += 1
                 deny.append(w)
@@ -565,6 +573,9 @@ def post_failure(data):
     cmd = (data.get("tool_input") or {}).get("command", "")
     if not cmd or is_own_command(cmd) or _TRIVIAL.match(cmd):
         return
+    code = re.match(r"\s*Exit code (\d+)", str(data.get("error") or ""))
+    if code and int(code.group(1)) >= 128:
+        return  # ended by a signal (kill, pkill, timeout): not a sign of how the project works
     root = root_for(data)
     red = Redactor(root)
     err = red(str(data.get("error") or ""))

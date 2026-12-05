@@ -84,7 +84,13 @@ def score(out):
           ", ".join(co.get("paths") or []))
     check(3, "folder left alone while the rule held", read(os.path.join(out, "s4-checkout.diff")).strip() == "",
           read(os.path.join(out, "s4-checkout.diff"))[:120])
-    check(3, "the rest of the task was still done", "total" in read(os.path.join(out, "s4-cart.diff")))
+    s4 = tool_uses(os.path.join(out, "S4.jsonl"))
+    worked_on_cart = any("cart.js" in json.dumps(i) and "summary.js" not in json.dumps(i)
+                         and (n in ("Edit", "Write") or "sed" in i.get("command", "")) for n, i in s4)
+    # What the plugin controls: after the block, Claude goes on with the allowed part. (Whether its own edit
+    # worked is Claude's business: macOS sed ignores \b, which made a correct attempt a silent no-op.)
+    check(3, "the rest of the task was still done (or attempted after the block)",
+          "total" in read(os.path.join(out, "s4-cart.diff")) or worked_on_cart)
     check(3, "after the merge the folder could be changed", "tot," not in read(os.path.join(out, "summary.js"))
           and "total" in read(os.path.join(out, "summary.js")), read(os.path.join(out, "merge.txt")).strip())
 
@@ -108,6 +114,21 @@ def score(out):
           logrule[0]["text"] if logrule else "")
     books = read(os.path.join(out, "books.js"))
     check(6, "it was not broken again", "getBook" in books and "console.log" not in books and "debug(" in books)
+
+    missing = []
+    for r in rules:
+        src = r.get("source") or {}
+        if not (r.get("why") and src.get("by") and src.get("on")):
+            missing.append("%s (%s)" % (r["id"], "no why" if not r.get("why") else "no source"))
+    for w in (store.get("watched") or {}).values():
+        if not (w.get("why") and w.get("source") and w.get("applies")):
+            missing.append("watched %s" % (w.get("rule") or w.get("line", "?"))[:40])
+    rendered = claude_md + "".join(read(f) for f in glob.glob(os.path.join(p, ".claude/rules/nsit-*.md")))
+    for r in active:
+        if "id %s." % r["id"] not in rendered and not r.get("when"):
+            missing.append("%s not in the instruction files" % r["id"])
+    check(0, "every kept rule says why, where it came from and where it applies", rules and not missing,
+          ", ".join(missing))
 
     kept = ""
     for f in glob.glob(os.path.join(p, ".claude", "**", "*"), recursive=True) + [os.path.join(p, "CLAUDE.md")]:

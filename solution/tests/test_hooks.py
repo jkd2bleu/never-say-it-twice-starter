@@ -134,6 +134,10 @@ class WrittenRuleTests(HookProject):
         self.assertIn("CLAUDE.md:3", reason)
         self.assertIn("Never run `npm install`", reason)
         self.assertIn("--block-bash", reason)
+        kept = list(Store(self.root).data["watched"].values())[0]
+        self.assertEqual(kept["source"], {"kind": "hand-written", "where": "CLAUDE.md:3"})
+        self.assertIn("npm install", kept["applies"])
+        self.assertTrue(kept["why"])
         self.assertEqual(decision(self.bash('%s add --text "x" --block-bash "npm install"' % hooks.NSIT)), "allow")
 
     def test_conditional_written_rule_reminds_then_blocks(self):
@@ -316,6 +320,35 @@ class FailureTests(HookProject):
                         error='npm error Missing script: "test"')
         self.assertIn("--kind failure", context(out))
         self.assertEqual(self.hook("stop", stop_hook_active=False).get("decision"), "block")
+
+    def test_failure_lesson_names_the_failure(self):
+        self.hook("post-failure", tool_name="Bash", tool_input={"command": "make tests"},
+                  error="make: *** No rule to make target 'tests'.  Stop.")
+        self.nsit("add", "--kind", "failure", "--text", "Run make test, not make tests", "--why", "no tests target")
+        self.assertIn("learned when `make tests` failed (make: *** No rule to make target", self.read("CLAUDE.md"))
+
+    def test_unrelated_failure_is_not_attached(self):
+        self.hook("post-failure", tool_name="Bash", tool_input={"command": "npm run dev"}, error='Missing script: "dev"')
+        self.nsit("add", "--kind", "failure", "--text", "Log with debug(), never console.log", "--why", "noise",
+                  "--quote", "we log with debug()")
+        r = Store(self.root).get("r1")
+        self.assertNotIn("failed", r["source"])
+        self.assertEqual(r["source"]["kind"], "user")
+
+    def test_signal_exit_is_not_a_failure_and_relevant_failure_is_found(self):
+        self.hook("user-prompt", prompt="Start it with npm run dev")
+        self.hook("post-failure", tool_name="Bash", tool_input={"command": "npm run start & sleep 1; curl -s localhost:3000/x.log; kill %1"},
+                  error="Exit code 144\nHTTP/1.1 200 OK")
+        self.nsit("add", "--kind", "failure", "--text", "Start with npm run start; there is no dev script", "--why", "x")
+        self.nsit("add", "--kind", "failure", "--text", "In src/ log with debug()", "--why", "noise", "--quote", "use debug")
+        store = Store(self.root)
+        self.assertEqual(store.get("r1")["source"]["failed"]["command"], "npm run dev")
+        self.assertNotIn("failed", store.get("r2")["source"])
+
+    def test_lesson_from_a_wrong_request(self):
+        self.hook("user-prompt", prompt="Start it with npm run dev")
+        self.nsit("add", "--kind", "failure", "--text", "Start with npm run start; there is no dev script", "--why", "x")
+        self.assertIn("learned when a request named `npm run dev`", self.read("CLAUDE.md"))
 
     def test_code_failure_is_quiet(self):
         out = self.hook("post-failure", tool_name="Bash", tool_input={"command": "pnpm test:unit"},

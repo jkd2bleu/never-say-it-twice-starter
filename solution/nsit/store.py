@@ -128,6 +128,10 @@ class Store(object):
             for key in ("why", "paths", "when", "topic", "enforce"):
                 if not rule.get(key) and old.get(key):
                     rule[key] = old[key]
+            if old.get("why") and rule.get("why") and similarity(old["why"], rule["why"]) < 0.6 \
+                    and normalize(old["why"]) not in normalize(rule["why"]):
+                # Keep the reason the rule existed in the first place; the new one explains the change.
+                rule["why"] = "%s (earlier reason, from %s: %s)" % (rule["why"].rstrip("."), old["id"], old["why"].rstrip("."))
             old["status"] = "retired"
             old["retired"] = {"on": stamp, "reason": "replaced by a newer rule", "by": rule["source"]["by"]}
             rule["id"] = self._new_id()
@@ -155,12 +159,23 @@ class Store(object):
         self.data["events"] = (self.data["events"] + [ev])[-200:]
 
     def save(self):
+        for r in self.rules:
+            r["applies"] = applies(r)
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path), prefix=".rules.")
         with os.fdopen(fd, "w") as fh:
             json.dump(self.data, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
         os.replace(tmp, self.path)
+
+
+def applies(rule):
+    """Where a rule applies, in words (kept in the store so every record states it)."""
+    if rule.get("paths"):
+        return "files matching " + ", ".join(rule["paths"])
+    if rule.get("when"):
+        return "when " + rule["when"]
+    return "whole project"
 
 
 def make_rule(text, why=None, by=None, kind="user", quote=None, paths=None, when=None,

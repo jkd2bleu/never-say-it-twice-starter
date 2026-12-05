@@ -77,6 +77,15 @@ def cmd_add(args, store, clean, replaces=None):
         topic=args.topic or (base or {}).get("topic"),
         enforce=_enforce(args, clean, (base or {}).get("enforce")) or (base or {}).get("enforce"),
     )
+    if args.kind == "failure":
+        if getattr(args, "failed", None):
+            failed = {"command": clean(args.failed)}
+        else:
+            failed = next((f for f in reversed(recent_failures(store.root)) if _about(f, rule)), None)
+        if failed:
+            rule["source"]["failed"] = failed
+        elif rule["source"].get("quote"):
+            rule["source"]["kind"] = "user"  # no failure behind it, and a person's words: they said it
     rule, action, old = store.add(rule, replaces=replaces)
     store.log(action, rule=rule["id"], replaced=old["id"] if old else None)
     store.save()
@@ -96,6 +105,41 @@ def cmd_add(args, store, clean, replaces=None):
     if changed:
         print("Wrote: %s" % ", ".join(changed))
     return 0
+
+
+def _about(failed, rule):
+    """Does the failure concern this rule? The rule must name what the failed command aimed at (`dev` in `npm run dev`)."""
+    from .hooks import _target
+    target = _target(failed.get("command", "")).lower().strip("'\"")
+    if not target or target == "<code>":
+        return False
+    text = (rule["text"] + " " + (rule.get("why") or "")).lower()
+    return re.search(r"(?<![a-z0-9_])%s(?![a-z0-9_])" % re.escape(target), text) is not None
+
+
+def recent_failures(root, max_age=3 * 3600):
+    """Recent failed commands in this project's session state (already masked), oldest first."""
+    import glob
+    import os
+    import time
+    from .session import state_dir
+    files = sorted(glob.glob(os.path.join(state_dir(root), "*.json")), key=os.path.getmtime, reverse=True)
+    for path in files:
+        if time.time() - os.path.getmtime(path) > max_age:
+            break
+        try:
+            with open(path) as fh:
+                fails = json.load(fh).get("failures") or []
+        except (OSError, ValueError):
+            continue
+        out = []
+        for f in fails:
+            item = {"command": f.get("command", ""), "error": (f.get("error") or "")[:160]}
+            if f.get("from_message"):
+                item["from_message"] = True
+            out.append(item)
+        return out
+    return []
 
 
 def cmd_retire(args, store, clean):
@@ -253,6 +297,7 @@ def main(argv=None):
         p.add_argument("--watch-path", help=argparse.SUPPRESS)
         p.add_argument("--watch-content", help=argparse.SUPPRESS)
         p.add_argument("--instead", help="what to do instead, shown when the action is blocked")
+        p.add_argument("--failed", help="with --kind failure: the command that failed (default: the session's latest failure)")
 
     p = sub.add_parser("add", help="keep a new rule (or update the same one)")
     rule_args(p, True)

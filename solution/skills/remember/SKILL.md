@@ -20,13 +20,14 @@ The command is `${CLAUDE_PLUGIN_ROOT}/bin/nsit` (the session start note shows th
 | Flag | What to put |
 |---|---|
 | `--text` | One short instruction, in the imperative: "Use pnpm, not npm." |
-| `--why` | The reason. Use theirs; if you infer it, say "(inferred)". A rule without a why gets broken. |
+| `--why` | Why the rule exists: what goes wrong without it ("print output ends up in users' stdout"), not the story of how it came up ("it was left in twice"). Use their reason; if you infer it, say "(inferred)". A rule without a why gets broken. |
 | `--quote` | Their own words, short. |
 | `--paths` | Globs when it only concerns some files: `"src/api/**"`. Leave out for the whole project. |
 | `--when` | When it only applies to one kind of task: `"writing a database migration"`. These rules stay out of `CLAUDE.md`; a hook shows them when a prompt or command is about that task. |
 | `--until` | When it ends: `merged:<branch>`, `release:<version>`, `tag:<tag>`, `date:YYYY-MM-DD`, `gone:<path>`, `exists:<path>`, or plain text if none fits. |
 | `--topic` | A short key (`package-manager`, `date-library`): a later rule with the same topic and scope replaces this one. |
 | `--kind` | `user` (they said it, default; also when they correct you), `failure` (learned from a command or tool that failed, not from a person), `claude` (you proposed it and they agreed). |
+| `--failed` | With `--kind failure`: the command that failed. Leave it out to use the session's latest failure (the plugin remembers it); the rule's source then names it. |
 | `--block-bash` | The rule forbids a command: a regex of it. A hook denies matching commands. |
 | `--block-path` | The rule forbids touching some files ("leave X alone"): their globs. A hook denies edits to them. |
 | `--block-content` | The rule forbids some code in its files (`--paths`): a regex of what may not be added, e.g. `"console\.log\("`. |

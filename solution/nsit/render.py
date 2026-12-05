@@ -30,7 +30,16 @@ def rule_block(r):
     src = r.get("source") or {}
     who = src.get("by") or "the user"
     kind = src.get("kind", "user")
-    origin = {"user": "said by %s" % who, "failure": "learned from a failure (%s session)" % who,
+    failed = src.get("failed") or {}
+    if kind == "failure" and failed.get("from_message"):
+        fail = "learned when a request named `%s`, which this repo doesn't have (%s's session)" % (
+            failed.get("command", "?"), who)
+    elif kind == "failure" and failed.get("command"):
+        fail = "learned when `%s` failed%s in %s's session" % (
+            failed["command"][:80], (" (%s)" % failed["error"][:80]) if failed.get("error") else "", who)
+    else:
+        fail = "learned from a failure in %s's session" % who
+    origin = {"user": "said by %s" % who, "failure": fail,
               "claude": "agreed with %s" % who}.get(kind, "said by %s" % who)
     s = "Source: %s, %s" % (origin, src.get("on", "?"))
     if src.get("quote"):
