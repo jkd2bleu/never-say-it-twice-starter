@@ -13,11 +13,17 @@ import re
 
 from .stale import handwritten_lines
 
-_NEG = re.compile(r"\b(never|don'?t|do not|does not|must not|mustn'?t|should not|shouldn'?t|avoid|stop|no longer|"
-                  r"not|instead of|rather than|forbidden|banned|prohibited)\b", re.I)
-_ONE_ONLY = {"not", "instead of", "rather than"}  # "use A, not B": only the next item is forbidden
+# Words that make a line a prohibition. A plain "not" is NOT one of them ("not a file in `lib/`" describes):
+# it only counts in "use `A`, not `B`" (see _USE_NOT).
+_NEG = re.compile(r"\b(never|don'?t|do not|must not|mustn'?t|should not|shouldn'?t|avoid|stop|no longer|"
+                  r"instead of|rather than|forbidden|banned|prohibited)\b", re.I)
+_ONE_ONLY = {"instead of", "rather than"}  # "`A` instead of `B`": only the next item is forbidden
+_USE_NOT = re.compile(r"\b(?:use|prefer|run|call)\b[^.;:]*?`[^`]+`[^.;:`]{0,20}?,?\s+not\s+`([^`]+)`", re.I)
 _POSITIVE = re.compile(r"\b(use|prefer|run|instead|rather|but|always)\b", re.I)
 _CLAUSE_END = re.compile(r"[.;:!?](\s|$)|\s[-–—]\s|\bbut\b", re.I)
+# A path is only forbidden when the line says what not to do with it ("don't edit `src/gen/`").
+_EDIT_VERB = re.compile(r"\b(edit|edits|touch|modify|change|changes|write|update|rename|move|delete|remove|"
+                        r"commit|reformat|refactor|hand-edit)\b", re.I)
 _CODE = re.compile(r"`([^`\n]+)`")
 _PROGRAMS = {"npm", "pnpm", "yarn", "bun", "npx", "node", "deno", "pip", "pip3", "python", "python3", "pytest", "uv",
              "poetry", "make", "just", "cargo", "go", "docker", "docker-compose", "kubectl", "terraform", "git", "gh",
@@ -27,24 +33,26 @@ _PROGRAMS = {"npm", "pnpm", "yarn", "bun", "npx", "node", "deno", "pip", "pip3",
 
 
 def _forbidden_items(line):
-    """Backticked items a line forbids."""
+    """(item, how) pairs a line forbids; how is the text between the prohibition word and the item."""
     items = []
     for m in _NEG.finditer(line):
         word = m.group(1).lower()
         rest = line[m.end():]
         end = _CLAUSE_END.search(rest)
         clause = rest[:end.start()] if end else rest
-        found = []
+        found = 0
         pos = 0
         for c in _CODE.finditer(clause):
             between = clause[pos:c.start()]
             if found and _POSITIVE.search(between):
                 break  # "never run `X`, use `Y`": stop before the allowed one
-            found.append(c.group(1).strip())
+            items.append((c.group(1).strip(), clause[:c.start()]))
+            found += 1
             pos = c.end()
             if word in _ONE_ONLY:
                 break
-        items += found
+    for m in _USE_NOT.finditer(line):
+        items.append((m.group(1).strip(), "use ... not"))
     return items
 
 
@@ -54,7 +62,9 @@ def _is_command(item):
 
 
 def _is_path(item):
-    return " " not in item and ("/" in item or item.endswith("/")) and not item.startswith(("http", "-"))
+    if " " in item or item.startswith(("http", "-")):
+        return False
+    return "/" in item or bool(re.match(r"^[\w.-]+\.[A-Za-z0-9]{1,6}$", item))  # src/gen/, History.md
 
 
 _REASON = re.compile(r"(?:\bbecause\b|\bsince\b|\bso that\b|:\s|;\s|\s[-–—]\s)\s*(.+)$", re.I)
@@ -122,10 +132,14 @@ def watches(root, lines=None):
     """
     out = []
     for where, line in (lines if lines is not None else handwritten_lines(root)):
-        for item in dict.fromkeys(_forbidden_items(line)):
+        seen = set()
+        for item, how in _forbidden_items(line):
+            if item in seen:
+                continue
+            seen.add(item)
             if _is_command(item):
                 kind, pattern = "bash", command_regex(item)
-            elif _is_path(item):
+            elif _is_path(item) and _EDIT_VERB.search(how):
                 kind, pattern = "path", item[2:] if item.startswith("./") else item
             else:
                 continue

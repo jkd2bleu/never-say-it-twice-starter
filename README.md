@@ -134,6 +134,7 @@ demo/
   judge-kept.py                   a model grades what was kept (why, source, where), like the final round
   linux-check.sh                  unit tests and a hook session inside a Linux container
   smoke.sh                        a hook session end to end through the launcher (used by CI on all three systems)
+  express-scenario.sh, check-express.py   11 sessions on a copy of expressjs/express, scored job by job
 ```
 
 Hooks never break a session: any error is caught, logged to stderr, and the hook answers nothing. Each hook takes well under a second on a normal repo.
@@ -160,13 +161,14 @@ Beyond the six jobs:
 
 ## How it was tested
 
-- **Unit tests:** 65, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules, replay and the cross-platform behaviour (`python3 -m unittest discover -s solution/tests`).
+- **Unit tests:** 73, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules, replay and the cross-platform behaviour (`python3 -m unittest discover -s solution/tests`).
 - **Scenario runs:** `demo/run-scenarios.sh` plays 11 fresh sessions (only this plugin loaded, like `./try-plugin`) on the bookshelf sample project and `demo/check-run.py` scores 18 checks across the six jobs. Three runs in parallel passed 53 of 54 checks; the miss (recalling a folder-only rule when asked "what rules do we have?") was fixed. The latest full run passed 18 of 18.
 - **Graded like the final round:** the scenario run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Last three rounds: 57 of 57 checks across the three tries each time, 15 of 15 kept rules with all three, judge scores between 9 and 10 out of 10, no duplicates, contradictions or secrets.
 - **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed (twice).
 - **Linux:** the unit tests and a hook session end to end (through the launcher, the way Claude Code calls it) in containers with Python 3.8 and 3.13 on Debian (`dash` as `sh`) and Python 3.12 on Alpine (BusyBox `sh`): 65 of 65 tests on each (`demo/linux-check.sh`).
 - **CI on all three systems:** `.github/workflows/tests.yml` runs the unit tests and `demo/smoke.sh` (a hook session through the launcher: stale line flagged, decision noticed, rule kept in UTF-8, written rule blocked, own command auto-approved) on Ubuntu, macOS and Windows (Git Bash), with Python 3.9 and 3.13. It calls no model and needs no secrets.
 - **Windows before CI:** What is Windows-specific is tested under simulated conditions: the launcher with a fake Git Bash `uname`, a Microsoft Store `python3` stub, `python` only and `py` only; Git Bash paths (`/c/Users/...`); a non-UTF-8 locale (all files and hook input are read and written as UTF-8, and command-line arguments are re-read as UTF-8); and `\r\n` files keeping their line endings.
+- **Another real project:** [expressjs/express](https://github.com/expressjs/express) with a team `CLAUDE.md` (a missing script, a moved path, a duplicate line, "never `npm publish`", "don't edit `History.md`"), a stray `console.log` and an unmerged `docs-v5` branch, played in 11 sessions (`demo/express-scenario.sh`, scored by `demo/check-express.py`). The first run found two real gaps, both fixed: a repo-wide `grep -rl … . | xargs sed -i` slipped past a folder block (now blocked unless the folder is excluded, and any protected file a command changes anyway is reported with how to undo it), and a descriptive line ("…not a file in `lib/`") was read as a ban on editing `lib/` (now only real prohibitions count). Latest run: 21 of 21 checks, judge 9/10.
 - **A real project:** a copy of [psf/requests](https://github.com/psf/requests) with a team `CLAUDE.md` holding three stale lines and two hand-written prohibitions. In five sessions the stale lines were found (with `session.py` → `sessions.py` suggested) and fixed, a "never `print()` in `src/requests/`" decision was kept for that folder with a block, an edit to the protected `packages.py` was blocked by the hand-written line, the next session used the logger, and recall listed both kinds of rules.
 
 ## Claude Code configuration used to build it

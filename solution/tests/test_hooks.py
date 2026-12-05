@@ -110,13 +110,18 @@ class BlockTests(HookProject):
 class WrittenRuleTests(HookProject):
     def test_parsing(self):
         from nsit.written import _forbidden_items, watches
-        self.assertEqual(_forbidden_items("Never run `npm install`; use `pnpm install` instead."), ["npm install"])
-        self.assertEqual(_forbidden_items("Use `pnpm`, not `npm`."), ["npm"])
-        self.assertEqual(_forbidden_items("Use `make check` instead of `make test`."), ["make test"])
-        self.assertEqual(_forbidden_items("Don't run `git push --force` or `git reset --hard`."),
+        items = lambda line: [i for i, _ in _forbidden_items(line)]
+        self.assertEqual(items("Never run `npm install`; use `pnpm install` instead."), ["npm install"])
+        self.assertEqual(items("Use `pnpm`, not `npm`."), ["npm"])
+        self.assertEqual(items("Use `make check` instead of `make test`."), ["make test"])
+        self.assertEqual(items("Don't run `git push --force` or `git reset --hard`."),
                          ["git push --force", "git reset --hard"])
-        self.assertEqual(_forbidden_items("Run `npm run test:unit` before you say you're done."), [])
-        self.assertEqual(_forbidden_items("Keep route handlers in `src/api/`."), [])
+        self.assertEqual(items("Run `npm run test:unit` before you say you're done."), [])
+        self.assertEqual(items("Keep route handlers in `src/api/`."), [])
+        # Descriptions are not prohibitions (a real false block seen on expressjs/express):
+        self.assertEqual(items("The router is the external `router` package (required in `lib/application.js` and "
+                               "`lib/express.js`), not a file in `lib/`."), [])
+        self.assertEqual(items("This is not `npm`; it is `pnpm`."), [])
         self.write("CLAUDE.md", "- Never edit files in `src/generated/`.\n- Don't run `npm test` without the DB up.\n"
                                 "- Never `console.log` in src.\n")
         ws = {w["item"]: w for w in watches(self.root)}
@@ -124,6 +129,10 @@ class WrittenRuleTests(HookProject):
         self.assertTrue(ws["src/generated/"]["strict"])
         self.assertFalse(ws["npm test"]["strict"])
         self.assertNotIn("console.log", ws)
+        self.write("CLAUDE.md", "- We never look inside `src/generated/` by hand.\n- The CLI is not in `bin/`, see `src/cli/`.\n")
+        self.assertEqual(watches(self.root), [])  # paths need an editing verb; a plain "not" describes
+        self.write("CLAUDE.md", "- Don't edit `History.md` by hand: it is assembled at release time.\n")
+        self.assertEqual([(w["item"], w["kind"]) for w in watches(self.root)], [("History.md", "path")])
 
     def test_plain_written_rule_blocks_at_once(self):
         self.write("CLAUDE.md", "# Team\n\n- Never run `npm install`; use `pnpm install` instead.\n")
@@ -170,6 +179,43 @@ class WrittenRuleTests(HookProject):
         self.write("CLAUDE.md", "- Use yarn.\n")
         os.utime(os.path.join(self.root, "CLAUDE.md"), (1, 1))
         self.assertIsNone(decision(self.bash("yarn add x")))
+
+
+class SweepTests(HookProject):
+    """Repo-wide commands vs protected folders (a real miss seen on expressjs/express)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("examples/hello/index.js", "res.send('Hello World')\n")
+        self.write("lib/app.js", "// Hello World\n")
+        self.nsit("add", "--text", "Don't edit examples/", "--why", "the docs rewrite owns them", "--paths", "examples/**",
+                  "--block-path", "examples/**")
+
+    def test_repo_wide_sed_over_a_protected_folder_is_blocked(self):
+        out = self.bash("grep -rl 'Hello World' --include='*.js' . | xargs sed -i '' 's/Hello World/Hi/g'")
+        self.assertEqual(decision(out), "deny")
+        self.assertIn("--exclude-dir=examples", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_excluding_the_folder_or_naming_files_is_fine(self):
+        self.assertIsNone(decision(self.bash(
+            "grep -rl 'Hello World' --exclude-dir=examples . | xargs sed -i '' 's/Hello World/Hi/g'")))
+        self.assertIsNone(decision(self.bash("sed -i '' 's/Hello World/Hi/g' lib/app.js")))
+        self.assertIsNone(decision(self.bash("rm -rf build/")))
+        # Seen on express: explicit files to write, then a read-only search of the whole repo.
+        self.assertIsNone(decision(self.bash(
+            "sed -i '' 's/Hello World/Hi/g' lib/app.js && grep -rn 'Hi' --include='*.js' .")))
+        self.assertEqual(decision(self.bash("find . -name '*.js' | xargs sed -i '' 's/a/b/'")), "deny")
+
+    def test_a_change_that_slips_through_is_reported_with_how_to_undo_it(self):
+        pre = self.hook("pre-tool", tool_name="Bash", tool_input={"command": "node scripts/rewrite.js"}, tool_use_id="t1")
+        self.assertIsNone(decision(pre))
+        import time
+        time.sleep(0.01)
+        self.write("examples/hello/index.js", "res.send('Hi')\n")
+        out = self.hook("post-tool", tool_name="Bash", tool_input={"command": "node scripts/rewrite.js"},
+                        tool_response={}, tool_use_id="t1")
+        self.assertIn("git checkout -- examples/hello/index.js", context(out))
+        self.assertIn("Don't edit examples/", context(out))
 
 
 class ScopeTests(HookProject):
@@ -275,6 +321,27 @@ class MissedDecisionTests(HookProject):
         self.hook("user-prompt", prompt="From now on we use pnpm.")
         self.nsit("add", "--text", "Use pnpm", "--why", "lockfile")  # however it was run, the store has it
         self.assertEqual(self.hook("stop", stop_hook_active=False), {})
+
+    def test_rule_without_quote_gets_the_persons_words(self):
+        self.hook("user-prompt", prompt="Change of plan: we're moving to bun because CI is faster")
+        self.nsit("add", "--text", "Use bun", "--why", "faster CI")
+        self.assertIn("moving to bun because CI is faster", Store(self.root).get("r1")["source"]["quote"])
+
+    def test_unrelated_earlier_message_is_not_quoted(self):
+        self.hook("user-prompt", prompt="You left console.log in books.js again, use debug()")
+        self.hook("user-prompt", prompt="Small change to the money rule: prices stay integer cents, percentages decimals")
+        self.nsit("add", "--text", "Keep prices in integer cents; discount percentages may be decimals", "--why", "rounding")
+        self.assertIn("money rule", Store(self.root).get("r1")["source"]["quote"])
+        self.hook("user-prompt", prompt="Now fix the navbar colour please")
+        self.nsit("add", "--text", "Log with debug(), never console.log", "--why", "noise")
+        self.assertNotIn("quote", Store(self.root).get("r2")["source"])
+
+    def test_setup_failure_of_a_named_tool_is_the_lesson_source(self):
+        self.hook("post-failure", tool_name="Bash", tool_input={"command": "npm test 2>&1 | tail -15"},
+                  error="Exit code 127 sh: mocha: command not found")
+        self.nsit("add", "--kind", "failure", "--text", "Run npm install before running lib code or lint",
+                  "--why", "node_modules is not present in a fresh checkout")
+        self.assertIn("npm test", Store(self.root).get("r1")["source"]["failed"]["command"])
 
     def test_no_nudge_when_kept_or_plain_request(self):
         self.hook("user-prompt", prompt="Fix the header layout and run the tests again", session_id="s2")

@@ -77,6 +77,10 @@ def cmd_add(args, store, clean, replaces=None):
         topic=args.topic or (base or {}).get("topic"),
         enforce=_enforce(args, clean, (base or {}).get("enforce")) or (base or {}).get("enforce"),
     )
+    if args.kind != "failure" and not rule["source"].get("quote"):
+        said = recent_decision(store.root, rule["text"] + " " + (rule.get("why") or ""))
+        if said:
+            rule["source"]["quote"] = said[:240]  # the person's own words, from the message that set it
     if args.kind == "failure":
         if getattr(args, "failed", None):
             failed = {"command": clean(args.failed)}
@@ -109,12 +113,47 @@ def cmd_add(args, store, clean, replaces=None):
 
 def _about(failed, rule):
     """Does the failure concern this rule? The rule must name what the failed command aimed at (`dev` in `npm run dev`)."""
-    from .hooks import _target
-    target = _target(failed.get("command", "")).lower().strip("'\"")
-    if not target or target == "<code>" or "/" in target or re.search(r"\.[a-z0-9]{1,5}$", target):
-        return False  # a file the command worked on is not what the project does (a script, target, module is)
+    from .hooks import _TELLING, _program, _target
     text = (rule["text"] + " " + (rule.get("why") or "")).lower()
-    return re.search(r"(?<![a-z0-9_])%s(?![a-z0-9_])" % re.escape(target), text) is not None
+    word = lambda w: re.search(r"(?<![a-z0-9_])%s(?![a-z0-9_])" % re.escape(w), text) is not None
+    target = _target(failed.get("command", "")).lower().strip("'\"")
+    if target and target != "<code>" and "/" not in target and not re.search(r"\.[a-z0-9]{1,5}$", target) \
+            and word(target):
+        return True  # the lesson names what the failed command aimed at (dev, tests, a module)
+    prog = _program(failed.get("command", "")).lower()
+    # A setup failure (command not found, missing module...) of a tool the lesson names: `npm test` -> "npm install first".
+    return bool(prog) and prog not in ("sh", "bash", "cd", "git", "echo", "cat") and word(prog) \
+        and bool(_TELLING.search(failed.get("error", "")))
+
+
+_STOP = set("""the and not use for you are but was all any can has had its our out too why how who now new one two
+that this with from have never always should must dont only when then they them there here into your what will
+please just also more less very each other same like make keep""".split())
+
+
+def _meaningful(text):
+    return {w for w in re.findall(r"[a-z0-9_]{3,}", (text or "").lower()) if w not in _STOP}
+
+
+def recent_decision(root, about, max_age=1800):
+    """The person's latest message in the newest session (already masked), if it is about this rule."""
+    import glob
+    import os
+    import time
+    from .session import state_dir
+    files = sorted(glob.glob(os.path.join(state_dir(root), "*.json")), key=os.path.getmtime, reverse=True)
+    for path in files[:1]:  # only the session in progress
+        if time.time() - os.path.getmtime(path) > max_age:
+            break
+        try:
+            with open(path, encoding="utf-8") as fh:
+                said = json.load(fh).get("last_prompt")
+        except (OSError, ValueError):
+            continue
+        need = min(2, len(_meaningful(about)))
+        if said and need and len(_meaningful(said) & _meaningful(about)) >= need:
+            return said
+    return None
 
 
 def recent_failures(root, max_age=3 * 3600):

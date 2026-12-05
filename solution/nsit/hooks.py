@@ -182,6 +182,9 @@ def user_prompt(data):
     if ended:
         parts.append("never-say-it-twice: rules that just ended (their condition is met; edits they blocked are "
                      "allowed again):\n" + "\n".join("  - %s: %s" % (short(r), d) for r, d in ended))
+    sess = Session(root, data.get("session_id"))
+    sess.data["last_prompt"] = Redactor(root)(re.sub(r"\s+", " ", prompt))[:240]  # a rule kept now may quote it
+    sess.save()
     if _STRONG_RE.search(prompt):
         sess = Session(root, data.get("session_id"))
         sess.data["pending_decision"] = {"prompt": Redactor(root)(re.sub(r"\s+", " ", prompt))[:200],
@@ -368,6 +371,111 @@ def keep_hint_for(w):
             "--why \"...\" %s %s --instead \"...\"" % (nsit_cmd(), flag, shlex.quote(pattern)))
 
 
+# ---------------------------------------------------------------- protected folders vs repo-wide commands
+# Commands that write files they don't name: sed -i through xargs, find -exec, recursive rm, formatters...
+_BROAD_WRITE = re.compile(
+    r"\bxargs\b[^|;&]*\b(sed|perl|rm|mv|cp|chmod|tee|truncate)\b|-exec\s+(sed|perl|rm|mv|cp|chmod)\b|-delete\b|"
+    r"\b(sed|perl)\s+[^|;&]*-[a-zA-Z]*i|\brm\s+-[a-zA-Z]*r|\bgit\s+(checkout|restore|clean)\b[^|;&]*(\s\.|\s-)|"
+    r"\bprettier\b[^|;&]*--write|\beslint\b[^|;&]*--fix|\b(ruff\s+format|black|gofmt\s+-w|cargo\s+fmt)\b|"
+    r"\bfind\b[^|;&]*\|\s*xargs")
+
+
+def protected(store, sess, root):
+    """Protected file globs: [(glob, label)] from blocking rules and hand-written path rules."""
+    out = []
+    for r in store.active():
+        enf = r.get("enforce") or {}
+        if enf.get("mode") == "block" and enf.get("paths") and not enf.get("content"):
+            out += [(g, "rule %s \"%s\"" % (r["id"], r["text"].rstrip("."))) for g in enf["paths"]]
+    for w in current_watches(root, sess):
+        if w["kind"] == "path":
+            out.append((w["pattern"], "the rule in %s: \"%s\"" % (w["where"], w["line"])))
+    return out
+
+
+def _base(glob_):
+    """The fixed part of a protected glob: examples/** -> examples/, src/*/gen -> src/, History.md -> History.md."""
+    head = re.split(r"[*?\[{]", glob_, 1)[0]
+    if head == glob_:
+        return glob_
+    return head[:head.rfind("/") + 1]
+
+
+def _roots(stage, root, cwd):
+    """Folders a command stage works across: `.`, `*`, `dir/` words, as project-relative prefixes."""
+    out = []
+    for word in re.findall(r"(?:^|\s)(\.{1,2}/?|\*|[\w.@-]+/)(?=\s|$|\))", stage):
+        word = word.strip()
+        rel = P.rel_to(root, cwd or root) if word == "*" else P.rel_to(root, os.path.join(cwd or root, word))
+        if rel is not None:
+            out.append("" if rel == "." else rel.rstrip("/") + "/")
+    return out
+
+
+def broad_write_hits(command, root, cwd, prot):
+    """Protected globs a repo-wide writing command would sweep over without naming or excluding them.
+
+    Only the stage that writes counts (and, for `... | xargs sed -i`, the stages feeding it): a read-only
+    `grep -rn x .` after `&&` doesn't make an explicit `sed -i ... a.js b.js` repo-wide.
+    """
+    if not prot or not _BROAD_WRITE.search(command):
+        return []
+    roots = []
+    for statement in re.split(r"&&|\|\||;|\n", command):
+        stages = [st for st in statement.split("|")]
+        for i, stage in enumerate(stages):
+            if not _BROAD_WRITE.search(stage) and not (i and re.match(r"\s*xargs\b", stage) and
+                                                       _BROAD_WRITE.search("x | " + stage)):
+                continue
+            found = _roots(stage, root, cwd)
+            if not found and re.match(r"\s*xargs\b", stage):
+                for earlier in stages[:i]:
+                    found += _roots(earlier, root, cwd)
+            if not found:
+                if P.paths_in_command(stage, root, cwd):
+                    continue  # it names the files it writes: the per-path checks handle those
+                rel = P.rel_to(root, cwd or root)
+                found = ["" if rel in (None, ".") else rel + "/"]
+            roots += found
+    if not roots:
+        return []
+    hits = []
+    for glob_, label in prot:
+        base = _base(glob_)
+        name = base.rstrip("/").split("/")[-1] if base else glob_
+        if name and name in command:
+            continue  # the command names it (an exclusion, or an explicit path checked elsewhere)
+        if any(base.startswith(r) for r in roots):
+            hits.append((glob_, label))
+    return hits
+
+
+def snapshot(root, globs, limit=5000):
+    """{relative path: [mtime, size]} for files under protected globs."""
+    snap = {}
+    bases = sorted(set(_base(g) for g, _ in globs))
+    for base in bases:
+        top = os.path.join(root, base) if base else root
+        if os.path.isfile(top):
+            files = [top]
+        else:
+            files = []
+            for dirpath, dirnames, filenames in os.walk(top):
+                dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules", ".venv")]
+                files += [os.path.join(dirpath, f) for f in filenames]
+                if len(files) > limit:
+                    break
+        for f in files[:limit]:
+            rel = P.rel_to(root, f)
+            if rel and any(P.matches(g, rel) for g, _ in globs):
+                try:
+                    st = os.stat(f)
+                    snap[rel] = [st.st_mtime, st.st_size]
+                except OSError:
+                    pass
+    return snap
+
+
 def expire_now(store, rules):
     """Retire the given rules whose end condition is met right now. Returns [(rule, detail)]."""
     ended = []
@@ -438,6 +546,24 @@ def pre_tool(data):
         return
     parts = []
     sess = Session(root, data.get("session_id"))
+    if tool == "Bash":
+        prot = protected(store, sess, root)
+        sweep = broad_write_hits(inp.get("command", ""), root, data.get("cwd"), prot)
+        if sweep:
+            store.log("blocked", sweep=[g for g, _ in sweep])
+            store.save()
+            names = sorted(set(_base(g).rstrip("/") or g for g, _ in sweep))
+            emit("PreToolUse", permissionDecision="deny",
+                 permissionDecisionReason=(
+                     "Blocked by never-say-it-twice: this command writes across files it doesn't name, and that "
+                     "includes protected files:\n%s\nRun it again without them: exclude them explicitly (e.g. "
+                     "`grep -rl ... --exclude-dir=%s`, `find . -path ./%s -prune -o ...`) or list the files to change. "
+                     "Then tell the person in one line what you left out and why." % (
+                         "\n".join("  - `%s`: %s" % (g, label) for g, label in sweep), names[0], names[0])),
+                 system_message="never-say-it-twice blocked a repo-wide command that would touch %s" % ", ".join(names))
+            return
+        if prot:
+            sess.data["guard"] = {"id": data.get("tool_use_id"), "globs": prot, "files": snapshot(root, prot)}
     hits = watch_hits(current_watches(root, sess), tool, inp, touched)
     sess.save()
     if hits:
@@ -575,7 +701,41 @@ def _target(command):
 _TRIVIAL = re.compile(r"^\s*(ls|cat|echo|pwd|which|type|head|tail|grep|rg|find|wc|true|false|test|\[)\b")
 
 
+def guard_check(data):
+    """After a shell command: did it change protected files after all? Then say so, with how to undo it."""
+    if data.get("tool_name") != "Bash":
+        return None
+    root = root_for(data)
+    sess = Session(root, data.get("session_id"))
+    guard = sess.data.get("guard")
+    if not guard or guard.get("id") != data.get("tool_use_id"):
+        return None
+    sess.data["guard"] = None
+    sess.save()
+    before = guard.get("files") or {}
+    after = snapshot(root, [tuple(g) for g in guard.get("globs") or []])
+    changed = sorted(f for f in set(before) | set(after) if before.get(f) != after.get(f))
+    if not changed:
+        return None
+    labels = {}
+    for f in changed:
+        for g, label in guard["globs"]:
+            if P.matches(g, f):
+                labels.setdefault(label, []).append(f)
+    store = Store(root)
+    store.log("broken", changed=changed[:20])
+    store.save()
+    listing = "\n".join("  - %s: %s" % (", ".join("`%s`" % f for f in fs[:8]), label) for label, fs in labels.items())
+    quoted = " ".join(shlex.quote(f) for f in changed[:20])
+    return ("never-say-it-twice: that command changed protected files:\n%s\nUndo it now: `git checkout -- %s` "
+            "(or restore them by hand if they are new or untracked), then do the rest of the task without touching "
+            "them, and tell the person in one line." % (listing, quoted))
+
+
 def post_failure(data):
+    note = guard_check(data)
+    if note:
+        emit("PostToolUseFailure", note, "never-say-it-twice: a command changed protected files")
     if data.get("tool_name") != "Bash" or data.get("is_interrupt"):
         return
     cmd = (data.get("tool_input") or {}).get("command", "")
@@ -597,7 +757,8 @@ def post_failure(data):
         emit("PostToolUseFailure", (
             "never-say-it-twice: this failure says something about how the project is set up (%s). Once you know "
             "the right way (check package.json, the Makefile, the README or the config), keep it so the next session "
-            "doesn't try the same thing: %s add --kind failure --text \"<do this, not that>\" --why \"<what failed>\" "
+            "doesn't hit the same wall. A missing tool or dependency counts: keep what has to happen first (e.g. "
+            "\"run `npm install` before `npm test`: mocha comes from devDependencies\"): %s add --kind failure --text \"<do this, not that>\" --why \"<what failed>\" "
             "--block-bash \"<regex of the failing command>\" --instead \"<what works>\"" % (
                 _TELLING.search(err).group(0), nsit_cmd())))
 
@@ -616,6 +777,10 @@ def post_tool(data):
         return
     resp = data.get("tool_response") or {}
     if isinstance(resp, dict) and resp.get("interrupted"):
+        return
+    note = guard_check(data)
+    if note:
+        emit("PostToolUse", note, "never-say-it-twice: a command changed protected files")
         return
     cmd = (data.get("tool_input") or {}).get("command", "")
     if not cmd or is_own_command(cmd) or _TRIVIAL.match(cmd):
@@ -672,7 +837,9 @@ def stop(data):
                 f["command"], f["error"][:120], ("; `%s` worked" % f["resolved_by"]) if f.get("resolved_by") else "")
                 for f in pairs[-5:])
             reasons.append("Check what went wrong in this session:\n%s\nIf any of these shows how the project really "
-                           "works, keep it with `%s add --kind failure ...`. If they were one-off mistakes, skip it."
+                           "works, keep it with `%s add --kind failure ...`; a missing tool or dependency counts (keep "
+                           "what has to happen first, so the next session doesn't hit the same wall). If they were "
+                           "one-off mistakes (a typo, a bug you then fixed), skip it."
                            % (listing, nsit_cmd()))
     if not reasons:
         return
