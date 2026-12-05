@@ -1,11 +1,13 @@
 {
   "name": "never-say-it-twice",
-  "owner": { "name": "Junior Klaus Dorlea MOMBO-NZAHOU" },
+  "owner": {
+    "name": "Junior Klaus Dorlea MOMBO-NZAHOU"
+  },
   "plugins": [
     {
       "name": "never-say-it-twice",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Project memory for Claude Code: keeps decisions with why, who and where; ends rules when they stop being true; notices stale instructions; learns from failures; blocks rules that keep getting broken."
     }
   ]
 }

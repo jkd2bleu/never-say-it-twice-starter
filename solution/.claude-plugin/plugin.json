@@ -1,5 +1,15 @@
 {
   "name": "never-say-it-twice",
-  "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "version": "0.2.0",
+  "description": "Project memory for Claude Code: keeps decisions with why, who and where; ends rules when they stop being true; notices stale instructions; learns from failures; blocks rules that keep getting broken.",
+  "author": {
+    "name": "Junior Klaus Dorlea MOMBO-NZAHOU"
+  },
+  "repository": "https://github.com/jkd2bleu/never-say-it-twice-starter",
+  "keywords": [
+    "memory",
+    "rules",
+    "claude-md",
+    "hooks"
+  ]
 }
