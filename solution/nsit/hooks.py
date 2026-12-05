@@ -9,6 +9,7 @@
 
 Hooks never break the session: any error is swallowed and the hook answers nothing.
 """
+import difflib
 import json
 import os
 import re
@@ -220,12 +221,12 @@ def user_prompt(data):
         parts.append(AGAIN_NOTE.format(nsit=nsit_cmd()))
     elif _CUE_RE.search(prompt):
         parts.append(PROMPT_NOTE.format(nsit=nsit_cmd()))
-    for said, script, guess, scripts in prompt_problems(prompt, root):
-        parts.append("never-say-it-twice: the message mentions `%s`, but package.json has no `%s` script (it has: %s)%s. "
-                     "Tell the person, use the right one, and keep it so the next session knows: %s add --kind failure "
-                     "--text \"<use this, there is no %s>\" --why \"package.json has no %s script\"" % (
-                         said, script, ", ".join(scripts), ("; probably `%s`" % guess) if guess else "", nsit_cmd(),
-                         said, script))
+    probs = prompt_problems(prompt, root)
+    if probs:
+        parts.append("never-say-it-twice: the message names something this repo doesn't have:\n%s\nTell the person, use "
+                     "the right one, and keep it so the next session knows: %s add --kind failure --text \"<use this, "
+                     "not that>\" --why \"<what doesn't exist>\"" % ("\n".join(
+                         "  - %s%s" % (p, ("; " + h) if h else "") for p, h in probs), nsit_cmd()))
     if _ASK_RULES_RE.search(prompt) and store.active():
         parts.append("never-say-it-twice: every rule kept for this project (folder and task rules included, which are "
                       "otherwise shown only where they apply):\n" + "\n".join(
@@ -551,10 +552,38 @@ def _words(command):
 def related(failed, worked):
     if " ".join(failed.split()) == " ".join(worked.split()):
         return False  # the same command passing later means the code was fixed, not the way of working
-    if _family(_program(failed)) == _family(_program(worked)) and _program(worked):
-        return True
     a, b = _words(failed), _words(worked)
-    return bool(a and b) and len(a & b) / float(len(a | b)) >= 0.3
+    overlap = len(a & b) / float(len(a | b)) if a and b else 0.0
+    if overlap >= 0.5:
+        return True
+    # Same tool family (npm/pnpm, python/pytest...) aiming at a similar target (test -> test:unit, tests -> test).
+    same_family = _program(worked) and _family(_program(failed)) == _family(_program(worked))
+    ta, tb = _target(failed), _target(worked)
+    return bool(same_family and ta and tb and difflib.SequenceMatcher(None, ta, tb).ratio() >= 0.6)
+
+
+def _target(command):
+    """What a command aims at: the first real argument after the tool (`run x` -> x, `-m mod` -> mod, `-c` -> code)."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    words = [w for w in words if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+    if "&&" in words:
+        words = words[len(words) - words[::-1].index("&&"):]
+    rest = words[1:]
+    i = 0
+    while i < len(rest):
+        w = rest[i]
+        if w in ("-m", "-e", "-s") and i + 1 < len(rest):
+            return rest[i + 1]
+        if w == "-c":
+            return "<code>"
+        if w.startswith("-") or w in ("run", "exec", "x"):
+            i += 1
+            continue
+        return w
+    return ""
 
 
 _TRIVIAL = re.compile(r"^\s*(ls|cat|echo|pwd|which|type|head|tail|grep|rg|find|wc|true|false|test|\[)\b")
@@ -613,7 +642,8 @@ def post_tool(data):
     sess.save()
     f = open_fails[-1]
     emit("PostToolUse", (
-        "never-say-it-twice: `%s` failed earlier (%s) and now `%s` worked. If that difference is how this project "
+        "never-say-it-twice: `%s` failed earlier (%s); `%s` then ran without error. If it did what the failed one "
+        "was meant to do and the difference is how this project "
         "really works (the right command, a needed setup step, an env or version requirement), keep it so the next "
         "session doesn't fail the same way:\n  %s add --kind failure --text \"<do this, not that>\" --why \"<what failed "
         "and why>\" [--when \"<task>\"] [--paths \"<glob>\"] [--block-bash \"<regex of the failing command>\"] "

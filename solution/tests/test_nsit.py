@@ -178,6 +178,30 @@ class StaleTests(Project):
         _, out = self.nsit("add", "--text", "Write tests first", "--why", "tdd")
         self.assertIn("CLAUDE.md:3", out)
 
+    def test_python_project_tools(self):
+        self.write("tox.ini", "[tox]\nenvlist = py{310,311}-{default, use_chardet}\n\n[testenv]\n\n[testenv:lint]\n")
+        self.write("justfile", "test:\n    pytest\nfmt *ARGS:\n    ruff format\n")
+        self.write("noxfile.py", "import nox\n\n@nox.session(python=['3.11'])\ndef tests(session):\n    pass\n")
+        self.write("src/pkg/__init__.py", "")
+        self.write("src/pkg/helpers.py", "")
+        self.write("tests/test_api.py", "")
+        self.write("CLAUDE.md", "\n".join([
+            "- Lint with `tox -e lint` and test with `tox -e py311-default` or `tox -e py312`.",   # fine
+            "- Old: `tox -e typecheck`.",                                                       # missing env
+            "- `just test`, `just fmt src`, and `just docs`.",                                  # docs missing
+            "- `nox -s tests` or `nox -s lint`.",                                                # lint missing
+            "- Debug with `python -m pkg.helpers` or `python -m pkg.helper`; `python -m venv .venv` is fine.",
+            "- Run `pytest tests/test_api.py::test_get` and `pytest tests/test_auth.py`.",       # test_auth missing
+            "- Work on branch `feature/login`, see `psf/requests`. Make sure tests pass.",       # not paths
+        ]) + "\n")
+        found = " | ".join(p["problem"] for p in stale.check_all(Store(self.root)))
+        for missing in ("tox has no `typecheck`", "no `docs` recipe", "no `lint` session", "module `pkg.helper` does not",
+                        "`tests/test_auth.py` does not"):
+            self.assertIn(missing, found)
+        for fine in ("py311-default", "py312", "`lint` environment", "`test` recipe", "`fmt`", "pkg.helpers`", "venv",
+                     "test_api", "feature/login", "psf/requests", "sure"):
+            self.assertNotIn(fine, found)
+
     def test_scope_that_matches_nothing(self):
         self.nsit("add", "--text", "x", "--paths", "src/old/**", "--why", "y")
         self.assertTrue(any("scope" in p["problem"] for p in stale.check_all(Store(self.root))))

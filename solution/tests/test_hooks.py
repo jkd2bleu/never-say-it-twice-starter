@@ -263,6 +263,15 @@ class PromptScriptTests(HookProject):
         self.assertIn("--kind failure", out)
         self.assertNotIn("no `test:unit`", context(self.hook("user-prompt", prompt="run npm run test:unit please")))
 
+    def test_message_naming_a_missing_make_target_or_tox_env(self):
+        self.write("Makefile", "test:\n\tpytest\n")
+        self.write("tox.ini", "[tox]\nenvlist = py311\n")
+        out = context(self.hook("user-prompt", prompt="Make sure it works: run `make tests` and `tox -e lint`"))
+        self.assertIn("no `tests` target", out)
+        self.assertIn("now probably `make test`", out)
+        self.assertIn("tox has no `lint`", out)
+        self.assertNotIn("`sure`", out)
+
 
 class MissedDecisionTests(HookProject):
     def test_stop_asks_once_when_a_rule_was_said_but_not_kept(self):
@@ -312,6 +321,12 @@ class FailureTests(HookProject):
         stop = self.hook("stop", stop_hook_active=False)
         self.assertEqual(stop.get("decision"), "block")
         self.assertEqual(self.hook("stop", stop_hook_active=False), {})
+
+    def test_unrelated_commands_are_not_paired(self):
+        self.assertFalse(hooks.related('PYTHONPATH=src python -c "import requests; s.send()"',
+                                       "python3 -m py_compile src/requests/sessions.py"))
+        self.assertTrue(hooks.related("npm test", "pnpm test:unit"))
+        self.assertTrue(hooks.related("make tests", "make test"))
 
     def test_no_nudge_when_lesson_kept_or_same_command(self):
         self.hook("post-failure", tool_name="Bash", tool_input={"command": "pytest"}, error="1 failed")
