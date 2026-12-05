@@ -1,7 +1,7 @@
 # Push held until the last day; install tested from a fresh local clone
 
 **Their words:**
-- "Since it's a public repo, we'll do a push only the last day, to avoid other people cheating at us"
+- "Since it's a public repo, we'll do a push only the last day, to avoid other people cheating on us"
 
 **What I did:**
 - I noted their decision in my memory for this project: no `git push` before the last day (deadline Wed 9 Dec, 09:00 CET).
