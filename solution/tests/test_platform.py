@@ -22,6 +22,7 @@ def fake_bin(folder, name, body):
     os.chmod(path, 0o755)
 
 
+@unittest.skipIf(os.name == "nt", "simulates Git Bash with fake Unix tools; on Windows RealLauncherTests runs instead")
 class LauncherTests(unittest.TestCase):
     """bin/launch picks a real Python 3.8+ and passes stdin through, on Unix and on (simulated) Git Bash."""
 
@@ -62,6 +63,31 @@ class LauncherTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=30)
             self.assertEqual(out.returncode, 0)
             self.assertIn("no Python 3.8+ found", out.stderr)
+
+
+class RealLauncherTests(unittest.TestCase):
+    """The launcher in the real environment of this machine (on Windows: Git Bash and the installed Python)."""
+
+    def test_launcher_runs_a_hook(self):
+        with tempfile.TemporaryDirectory() as proj:
+            subprocess.run(["git", "init", "-q", proj], check=True)
+            env = dict(os.environ, CLAUDE_PROJECT_DIR=proj)
+            out = subprocess.run(["sh", LAUNCH, "hooks/run.py", "user-prompt"],
+                                 input=json.dumps({"prompt": "From now on we never use npm", "cwd": proj}).encode("utf-8"),
+                                 env=env, capture_output=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("record it now", out.stdout.decode("utf-8"), out.stderr.decode("utf-8", "replace"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_windows_paths_compare_equal(self):
+        from nsit import paths
+        root = tempfile.mkdtemp()
+        native = os.path.join(root, "src", "a.ts")                        # C:\Users\...\src\a.ts
+        forward = native.replace("\\", "/")                                # C:/Users/.../src/a.ts
+        gitbash = "/%s/%s" % (forward[0].lower(), forward[3:])            # /c/Users/.../src/a.ts
+        for p in (native, forward, gitbash):
+            self.assertEqual(paths.rel_to(root, p), "src/a.ts", p)
+        self.assertTrue(hooks.is_own_command("%s list" % hooks.NSIT.replace("\\", "/")))
 
 
 class WindowsPathTests(unittest.TestCase):

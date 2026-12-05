@@ -133,6 +133,7 @@ demo/
   dry-run.sh, check-dry-run.py    plays the video script with real sessions and checks each scene
   judge-kept.py                   a model grades what was kept (why, source, where), like the final round
   linux-check.sh                  unit tests and a hook session inside a Linux container
+  smoke.sh                        a hook session end to end through the launcher (used by CI on all three systems)
 ```
 
 Hooks never break a session: any error is caught, logged to stderr, and the hook answers nothing. Each hook takes well under a second on a normal repo.
@@ -164,7 +165,8 @@ Beyond the six jobs:
 - **Graded like the final round:** the scenario run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Last three rounds: 57 of 57 checks across the three tries each time, 15 of 15 kept rules with all three, judge scores between 9 and 10 out of 10, no duplicates, contradictions or secrets.
 - **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed (twice).
 - **Linux:** the unit tests and a hook session end to end (through the launcher, the way Claude Code calls it) in containers with Python 3.8 and 3.13 on Debian (`dash` as `sh`) and Python 3.12 on Alpine (BusyBox `sh`): 65 of 65 tests on each (`demo/linux-check.sh`).
-- **Windows:** not run on a Windows machine. What is Windows-specific is tested under simulated conditions: the launcher with a fake Git Bash `uname`, a Microsoft Store `python3` stub, `python` only and `py` only; Git Bash paths (`/c/Users/...`); a non-UTF-8 locale (all files and hook input are read and written as UTF-8, and command-line arguments are re-read as UTF-8); and `\r\n` files keeping their line endings.
+- **CI on all three systems:** `.github/workflows/tests.yml` runs the unit tests and `demo/smoke.sh` (a hook session through the launcher: stale line flagged, decision noticed, rule kept in UTF-8, written rule blocked, own command auto-approved) on Ubuntu, macOS and Windows (Git Bash), with Python 3.9 and 3.13. It calls no model and needs no secrets.
+- **Windows before CI:** What is Windows-specific is tested under simulated conditions: the launcher with a fake Git Bash `uname`, a Microsoft Store `python3` stub, `python` only and `py` only; Git Bash paths (`/c/Users/...`); a non-UTF-8 locale (all files and hook input are read and written as UTF-8, and command-line arguments are re-read as UTF-8); and `\r\n` files keeping their line endings.
 - **A real project:** a copy of [psf/requests](https://github.com/psf/requests) with a team `CLAUDE.md` holding three stale lines and two hand-written prohibitions. In five sessions the stale lines were found (with `session.py` → `sessions.py` suggested) and fixed, a "never `print()` in `src/requests/`" decision was kept for that folder with a block, an edit to the protected `packages.py` was blocked by the hand-written line, the next session used the logger, and recall listed both kinds of rules.
 
 ## Claude Code configuration used to build it

@@ -212,6 +212,7 @@ print(json.dumps({"type": "assistant", "message": {"content": [
 """
 
 
+@unittest.skipIf(os.name == "nt", "the fake claude is a shebang script, which Windows can't execute directly")
 class ReplayTests(HookProject):
     def setUp(self):
         super().setUp()

@@ -1,0 +1,40 @@
+# Runs the plugin's unit tests and a hook session end to end on Linux, macOS and Windows.
+# It doesn't call Claude or any model and needs no secrets: only Python, git and sh (Git Bash on Windows).
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    defaults:
+      run:
+        shell: bash  # Git Bash on Windows: the shell Claude Code runs hooks in there
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Git identity for the test repos
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Unit tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m unittest discover -s solution/tests -v
+      - name: Hook session through the launcher
+        run: sh demo/smoke.sh solution
