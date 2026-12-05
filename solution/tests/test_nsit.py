@@ -171,6 +171,13 @@ class StaleTests(Project):
         self.assertIn("src/api/handler.ts", text)
         self.assertEqual(len(problems), 2)
 
+    def test_duplicate_handwritten_lines(self):
+        self.write("CLAUDE.md", "- Use 2-space indentation in all files.\n- Use 2 space indentation in all files\n- Write tests first.\n")
+        dup = [p for p in stale.check_all(Store(self.root)) if "says the same" in p["problem"]]
+        self.assertEqual(len(dup), 1)
+        _, out = self.nsit("add", "--text", "Write tests first", "--why", "tdd")
+        self.assertIn("CLAUDE.md:3", out)
+
     def test_scope_that_matches_nothing(self):
         self.nsit("add", "--text", "x", "--paths", "src/old/**", "--why", "y")
         self.assertTrue(any("scope" in p["problem"] for p in stale.check_all(Store(self.root))))

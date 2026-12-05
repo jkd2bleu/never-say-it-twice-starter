@@ -2,7 +2,7 @@
 
   nsit add --text "..." --why "..." [--quote "..."] [--paths "src/api/**"] [--when "..."]
            [--until "merged:redesign"] [--topic package-manager] [--replaces r3]
-           [--watch-bash "regex" | --block-bash "regex"] [--watch-path "glob" | --block-path "glob"]
+           [--block-bash "regex"] [--block-path "glob"] [--block-content "regex"]
            [--instead "..."] [--kind user|failure|claude]
   nsit replace r3 --text "..." [...]     same as add --replaces r3, keeps fields you leave out
   nsit retire r3 --reason "..."
@@ -29,23 +29,27 @@ def _split(values):
 
 
 def _enforce(args, clean, base=None):
-    """block: denied from the start. watch: the first break is allowed with a reminder, the next is blocked."""
+    """What breaks the rule: denied by the PreToolUse hook. (--watch-* are older names for --block-*.)"""
     bash = getattr(args, "block_bash", None) or getattr(args, "watch_bash", None)
     globs = getattr(args, "block_path", None) or getattr(args, "watch_path", None)
-    if not (bash or globs):
+    content = getattr(args, "block_content", None) or getattr(args, "watch_content", None)
+    if not (bash or globs or content):
         return None
-    if bash:
-        try:
-            re.compile(bash)
-        except re.error as exc:
-            raise SystemExit("--block-bash/--watch-bash is not a valid regex: %s" % exc)
-    blocking = bool(getattr(args, "block_bash", None) or getattr(args, "block_path", None))
-    enf = {"mode": "block" if blocking else "watch", "breaks": 0, "blocked": 0,
+    for rx in (bash, content):
+        if rx:
+            try:
+                re.compile(rx)
+            except re.error as exc:
+                raise SystemExit("not a valid regex (%s): %s" % (rx, exc))
+    # The person's own words were the reminder: a rule with a pattern is enforced from the start.
+    enf = {"mode": "block", "breaks": 0, "blocked": 0,
            "instead": clean(args.instead) if getattr(args, "instead", None) else (base or {}).get("instead")}
     if bash:
         enf["bash"] = bash
     if globs:
         enf["paths"] = _split([globs])
+    if content:
+        enf["content"] = content
     return enf
 
 
@@ -82,6 +86,10 @@ def cmd_add(args, store, clean, replaces=None):
         print("Already kept as %s (confirmed again, no duplicate added): %s" % (rule["id"], rule["text"]))
     else:
         print("Kept as %s: %s" % (rule["id"], rule["text"]))
+    if action in ("added", "replaced"):
+        for where, line in stale.similar_handwritten(store.root, rule["text"]):
+            print("A hand-written line says nearly the same: %s \"%s\". Remove it (or fix it if it is out of date), "
+                  "so there is one line: the kept rule has the why and the source." % (where, line[:100]))
     if not rule.get("why"):
         print("Tip: add the reason with `nsit replace %s --why \"...\"`; a rule without a why is easy to break." % rule["id"])
     if changed:
@@ -119,10 +127,18 @@ def cmd_block(args, store, clean):
         enf["bash"] = args.bash
     if args.path:
         enf["paths"] = _split([args.path])
+    if args.content:
+        try:
+            re.compile(args.content)
+        except re.error as exc:
+            print("Not a valid regex: %s" % exc)
+            return 1
+        enf["content"] = args.content
     if args.instead:
         enf["instead"] = clean(args.instead)
-    if not (enf.get("bash") or enf.get("paths")):
-        print("Say what to block: --bash '<regex of commands>' or --path '<glob of files>'.")
+    if not (enf.get("bash") or enf.get("paths") or enf.get("content")):
+        print("Say what to block: --bash '<regex of commands>', --path '<glob of files>' "
+              "or --content '<regex of code that may not be added to the rule's files>'.")
         return 1
     enf["mode"] = "block"
     enf["since"] = clean(args.reason) or "it kept getting broken"
@@ -201,10 +217,12 @@ def main(argv=None):
         p.add_argument("--when", help="the task or moment it applies to, e.g. 'writing a migration'")
         p.add_argument("--until", help="end condition: date:YYYY-MM-DD, merged:<branch>, tag:<t>, release:<v>, exists:<p>, gone:<p>, or text")
         p.add_argument("--topic", help="short key; a new rule with the same topic and scope replaces the old one")
-        p.add_argument("--watch-bash", help="regex of shell commands that break this rule: reminded the first time, blocked after")
-        p.add_argument("--watch-path", help="globs of files this rule forbids editing: reminded the first time, blocked after")
-        p.add_argument("--block-bash", help="like --watch-bash, but blocked from the start (the person said never, or it was broken before)")
-        p.add_argument("--block-path", help="like --watch-path, but blocked from the start")
+        p.add_argument("--block-bash", help="regex of shell commands that break this rule: a hook denies them")
+        p.add_argument("--block-path", help="globs of files this rule forbids editing: a hook denies edits to them")
+        p.add_argument("--block-content", help="regex of code that may not be added to the rule's files (--paths)")
+        p.add_argument("--watch-bash", help=argparse.SUPPRESS)
+        p.add_argument("--watch-path", help=argparse.SUPPRESS)
+        p.add_argument("--watch-content", help=argparse.SUPPRESS)
         p.add_argument("--instead", help="what to do instead, shown when the action is blocked")
 
     p = sub.add_parser("add", help="keep a new rule (or update the same one)")
@@ -221,6 +239,7 @@ def main(argv=None):
     p.add_argument("id")
     p.add_argument("--bash", help="regex of shell commands to block")
     p.add_argument("--path", help="globs of files that may not be edited")
+    p.add_argument("--content", help="regex of code that may not be added to the rule's files")
     p.add_argument("--instead", help="what to do instead")
     p.add_argument("--reason", default="", help="why it is blocked now, e.g. 'broken again on 2026-12-06'")
     p = sub.add_parser("list", help="show the rules")

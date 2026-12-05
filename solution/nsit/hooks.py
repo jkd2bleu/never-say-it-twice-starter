@@ -90,7 +90,7 @@ def moment_rules(store, text):
 # ------------------------------------------------------------------ SessionStart
 HOW_TO = """never-say-it-twice keeps this project's rules (decisions, conventions, lessons from failures) in CLAUDE.md and .claude/rules/nsit-*.md, each with why, who said it, where it applies and when it ends.
 Keep them current with this command (run it in Bash; it needs no approval):
-  {nsit} add --text "<one short instruction>" --why "<reason>" --quote "<their words>" [--paths "<glob>"] [--when "<task>"] [--until "<condition>"] [--topic <key>] [--watch-bash "<regex>" | --watch-path "<glob>"]
+  {nsit} add --text "<one short instruction>" --why "<reason>" --quote "<their words>" [--paths "<glob>"] [--when "<task>"] [--until "<condition>"] [--topic <key>] [--block-bash "<regex>" | --block-path "<glob>" | --block-content "<regex>"]
   {nsit} replace <id> --text "..."   (when a rule changed: never add a rule that contradicts an old one)
   {nsit} block <id> --bash "<regex>" | --path "<glob>"   (a rule that got broken again: block it instead of reminding)
   {nsit} retire <id> --reason "..."  |  {nsit} list
@@ -124,9 +124,11 @@ def session_start(data):
         for r in unsure:
             parts.append("  - %s \"%s\" until %s" % (r["id"], r["text"], render.until_text(r["until"])))
     if problems:
-        parts.append("Instructions that look stale because the code moved. Fix each one before relying on it: "
-                     "for a plugin rule use `replace <id>` (or `retire`), for a hand-written line edit that line in place "
-                     "(don't add a second, contradicting line). Tell the person in one line what you changed.")
+        parts.append("Instructions that are out of date (the code moved) or repeated. Fix them now, at the start of your "
+                     "first reply, without asking first: check the repo, then for a plugin rule use `replace <id>` (or "
+                     "`retire`), and for a hand-written line edit that line in place or merge the duplicates (never add a "
+                     "second, contradicting line). Leave a line alone only if the repo shows it is still right. "
+                     "Then tell the person in one line what you changed.")
         for p in problems[:15]:
             parts.append("  - %s: %s%s" % (p["where"], p["problem"], ("; " + p["hint"]) if p.get("hint") else ""))
         notes.append("%d stale instruction%s" % (len(problems), "" if len(problems) == 1 else "s"))
@@ -151,9 +153,9 @@ _CUE_RE = re.compile("|".join(_CUES), re.I)
 _AGAIN_RE = re.compile(r"\b(again|(i|we) (already )?(told|said|asked)|keeps? (doing|using|running|breaking|forgetting)"
                        r"|you (keep|forgot|ignored)|still (using|doing|running)|how many times|once more)\b", re.I)
 
-PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with the reason they gave (or the one you can infer, say so), --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --watch-bash/--watch-path when it forbids a concrete command or files. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
+PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with the reason they gave (or the one you can infer, say so), --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --block-bash/--block-path/--block-content (with --instead) when it forbids a concrete command, files, or code: a hook then denies the action. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
 
-AGAIN_NOTE = """never-say-it-twice: the person says a rule was broken again. A reminder was not enough, so block the action: if a kept rule covers it, run `{nsit} block <id> --bash "<regex of the command>"` (or --path "<glob>" for files) with --instead "<the right way>"; if no rule covers it yet, `add` it with --block-bash/--block-path. Then fix what was done wrong."""
+AGAIN_NOTE = """never-say-it-twice: the person says a rule was broken again. A reminder was not enough, so block the action: if a kept rule covers it, run `{nsit} block <id> --bash "<regex of the command>"` (or --path "<glob>" for files it may not touch, or --content "<regex>" for code that may not be added to the rule's files) with --instead "<the right way>"; if no rule covers it yet, `add` it with --block-bash/--block-path/--block-content. Then fix what was done wrong."""
 
 
 def user_prompt(data):
@@ -216,12 +218,37 @@ def breaks(store, tool, inp, touched):
                     continue
             except re.error:
                 pass
+        if enf.get("content"):
+            # A content rule: code matching the regex may not be added to the rule's files.
+            if tool in EDIT_TOOLS and touched:
+                scope = r.get("paths") or ["**"]
+                if any(P.matches(g, t) for g in scope for t in touched) and _adds(enf["content"], tool, inp):
+                    out.append(r)
+            continue
         if tool in EDIT_TOOLS + ("Bash",) and enf.get("paths") and touched:
             if tool == "Bash" and not _writes(inp.get("command", "")):
                 continue
             if any(P.matches(g, t) for g in enf["paths"] for t in touched):
                 out.append(r)
     return out
+
+
+def _adds(pattern, tool, inp):
+    """True when the edit adds text matching the pattern (more matches after than before)."""
+    pairs = []
+    if tool == "Write":
+        pairs.append(("", inp.get("content", "")))
+    elif tool == "Edit":
+        pairs.append((inp.get("old_string", ""), inp.get("new_string", "")))
+    elif tool == "MultiEdit":
+        pairs += [(e.get("old_string", ""), e.get("new_string", "")) for e in inp.get("edits") or []]
+    elif tool == "NotebookEdit":
+        pairs.append(("", inp.get("new_source", "")))
+    try:
+        rx = re.compile(pattern)
+    except re.error:
+        return False
+    return any(len(rx.findall(new or "")) > len(rx.findall(old or "")) for old, new in pairs)
 
 
 _WRITE_CMD = re.compile(r"(^|[;&|]\s*)(rm|mv|cp|sed\s+-i|perl\s+-pi|tee|truncate|touch|git\s+(checkout|restore|rm|mv))\b|>\s*\S")
@@ -237,8 +264,10 @@ def block_reason(r):
     if enf.get("instead"):
         lines.append("Instead: %s" % enf["instead"])
     src = r.get("source") or {}
-    lines.append("The rule was set by %s on %s and has been broken before, so it is now blocked instead of "
-                 "reminded." % (src.get("by") or "the person", src.get("on", "?")))
+    lines.append("The rule was set by %s on %s; a hook enforces it instead of repeating the reminder." % (
+        src.get("by") or "the person", src.get("on", "?")))
+    lines.append("Skip only this action: carry on with the rest of the task that does not break the rule, then tell "
+                 "the person in one line what you left out and why.")
     lines.append("If the person explicitly wants an exception, tell them about the rule and let them decide "
                  "(retiring it: `%s retire %s --reason \"...\"`)." % (nsit_cmd(), r["id"]))
     return "\n".join(lines)
@@ -378,7 +407,7 @@ def post_failure(data):
             "never-say-it-twice: this failure says something about how the project is set up (%s). Once you know "
             "the right way (check package.json, the Makefile, the README or the config), keep it so the next session "
             "doesn't try the same thing: %s add --kind failure --text \"<do this, not that>\" --why \"<what failed>\" "
-            "--watch-bash \"<regex of the failing command>\" --instead \"<what works>\"" % (
+            "--block-bash \"<regex of the failing command>\" --instead \"<what works>\"" % (
                 _TELLING.search(err).group(0), nsit_cmd())))
 
 
@@ -414,7 +443,7 @@ def post_tool(data):
         "never-say-it-twice: `%s` failed earlier (%s) and now `%s` worked. If that difference is how this project "
         "really works (the right command, a needed setup step, an env or version requirement), keep it so the next "
         "session doesn't fail the same way:\n  %s add --kind failure --text \"<do this, not that>\" --why \"<what failed "
-        "and why>\" [--when \"<task>\"] [--paths \"<glob>\"] [--watch-bash \"<regex of the failing command>\"] "
+        "and why>\" [--when \"<task>\"] [--paths \"<glob>\"] [--block-bash \"<regex of the failing command>\"] "
         "--instead \"<what works>\"\nSkip it if the failure was a one-off typo." % (
             f["command"], f["error"][:160] or "no output", red(cmd)[:200], nsit_cmd())))
 

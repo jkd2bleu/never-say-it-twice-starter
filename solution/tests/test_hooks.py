@@ -55,13 +55,10 @@ class PathTests(unittest.TestCase):
 
 
 class BlockTests(HookProject):
-    def test_watch_reminds_once_then_blocks(self):
+    def test_pattern_blocks_from_the_first_break(self):
         self.nsit("add", "--text", "Use pnpm, not npm", "--why", "pnpm lockfile", "--watch-bash", r"^\s*npm (i|install|ci)\b",
                   "--instead", "pnpm install")
         self.assertIsNone(decision(self.bash("pnpm install")))
-        first = self.bash("npm install lodash")
-        self.assertIsNone(decision(first))
-        self.assertIn("next time it will be blocked", context(first))
         second = self.bash("npm install")
         self.assertEqual(decision(second), "deny")
         self.assertIn("pnpm install", second["hookSpecificOutput"]["permissionDecisionReason"])
@@ -75,6 +72,20 @@ class BlockTests(HookProject):
         self.assertIsNone(decision(self.bash("git push origin main")))
         self.nsit("block", "r2", "--bash", r"git push\b.*\bmain\b", "--instead", "open a pull request")
         self.assertEqual(decision(self.bash("git push origin main")), "deny")
+
+    def test_content_rule_blocks_added_code_in_scope_only(self):
+        self.nsit("add", "--text", "Use debug() from src/lib/log.js, not console.log, in src/", "--why", "noisy logs",
+                  "--paths", "src/**", "--block-content", r"console\.log\(")
+        f = os.path.join(self.root, "src/api/handler.ts")
+        add = self.hook("pre-tool", tool_name="Edit", tool_input={"file_path": f, "old_string": "a", "new_string": "console.log(a)"})
+        self.assertEqual(decision(add), "deny")
+        keep = self.hook("pre-tool", tool_name="Edit", tool_input={"file_path": f, "old_string": "console.log(a); x",
+                                                                   "new_string": "console.log(a); y"})
+        self.assertIsNone(decision(keep))
+        outside = self.hook("pre-tool", tool_name="Write", tool_input={"file_path": os.path.join(self.root, "scripts/x.js"),
+                                                                       "content": "console.log(1)"})
+        self.assertIsNone(decision(outside))
+        self.assertIn("adding code matching", self.read(".claude/rules/nsit-src.md"))
 
     def test_own_command_never_blocked(self):
         self.nsit("add", "--text", "No npm", "--why", "x", "--block-bash", "npm install")

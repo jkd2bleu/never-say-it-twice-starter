@@ -213,6 +213,54 @@ def check_files(root, repo):
     return out
 
 
+def handwritten_lines(root):
+    """(where, text) for each instruction line written by hand (outside the plugin's own section and files)."""
+    out = []
+    for path in instruction_files(root):
+        try:
+            with open(path, errors="ignore") as fh:
+                lines = fh.read().split("\n")
+        except OSError:
+            continue
+        inside = in_fence = False
+        for i, line in enumerate(lines, 1):
+            if START in line:
+                inside = True
+            if END in line:
+                inside = False
+                continue
+            if line.strip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            text = re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", line).strip()
+            if inside or in_fence or len(text) < 12 or text.startswith(("#", "<!--", "|", "---")):
+                continue
+            out.append(("%s:%d" % (os.path.relpath(path, root), i), text))
+    return out
+
+
+def check_duplicates(root):
+    """Hand-written lines that say the same thing twice."""
+    from .store import similarity
+    lines = handwritten_lines(root)
+    out, seen = [], set()
+    for a in range(len(lines)):
+        for b in range(a + 1, len(lines)):
+            if b in seen:
+                continue
+            if similarity(lines[a][1], lines[b][1]) >= 0.8:
+                seen.add(b)
+                out.append({"rule": None, "where": lines[b][0],
+                            "problem": "says the same as %s (\"%s\")" % (lines[a][0], lines[a][1][:80]),
+                            "hint": "keep one line: merge them"})
+    return out
+
+
+def similar_handwritten(root, text, threshold=0.72):
+    from .store import similarity
+    return [(w, t) for w, t in handwritten_lines(root) if similarity(t, text) >= threshold]
+
+
 def check_all(store):
     repo = Repo(store.root)
-    return check_rules(store, repo) + check_files(store.root, repo)
+    return check_rules(store, repo) + check_files(store.root, repo) + check_duplicates(store.root)

@@ -46,12 +46,12 @@ def rule_block(r):
         meta.append("Until: %s" % until_text(r["until"]))
     enf = r.get("enforce")
     if enf:
-        what = " and ".join(x for x in (("commands matching `%s`" % enf["bash"]) if enf.get("bash") else "",
-                                        ("edits to %s" % ", ".join("`%s`" % g for g in enf["paths"])) if enf.get("paths") else "") if x)
-        if enf.get("mode") == "block":
-            meta.append("Blocked by a hook: %s" % what)
-        else:
-            meta.append("Watched by a hook: %s (blocked if broken again)" % what)
+        what = " and ".join(x for x in (
+            ("commands matching `%s`" % enf["bash"]) if enf.get("bash") else "",
+            ("adding code matching `%s`" % enf["content"]) if enf.get("content") else "",
+            ("edits to %s" % ", ".join("`%s`" % g for g in enf["paths"])) if enf.get("paths") and not enf.get("content") else "",
+        ) if x)
+        meta.append("Blocked by a hook: %s" % what)
     meta.append("id %s" % r["id"])
     lines.append("  " + " · ".join(meta) + ".")
     return "\n".join(lines)
