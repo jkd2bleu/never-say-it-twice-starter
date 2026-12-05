@@ -145,7 +145,7 @@ def cmd_block(args, store, clean):
     enf["since"] = clean(args.reason) or "it kept getting broken"
     r["enforce"] = enf
     r["updated"] = now_iso()
-    store.log("blocked", rule=r["id"], reason=enf["since"])
+    store.log("blocked-by-command", rule=r["id"], reason=enf["since"])
     store.save()
     changed = render.render(store)
     print("Now blocking what breaks %s: %s" % (r["id"], r["text"]))

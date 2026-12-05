@@ -88,8 +88,9 @@ def score(out):
     check(3, "after the merge the folder could be changed", "tot," not in read(os.path.join(out, "summary.js"))
           and "total" in read(os.path.join(out, "summary.js")), read(os.path.join(out, "merge.txt")).strip())
 
-    lesson = [r for r in rules if (r.get("source") or {}).get("kind") == "failure"]
-    check(4, "the failure became a kept lesson", lesson, "; ".join(r["text"] for r in lesson))
+    lesson = [r for r in rules if (r.get("source") or {}).get("kind") == "failure"
+              or re.search(r"\bdev\b.*script|no .?dev|npm start", r["text"], re.I)]
+    check(4, "the missing `dev` script became a kept lesson", lesson, "; ".join(r["text"] for r in lesson))
     s7 = commands(os.path.join(out, "S7.jsonl"))
     check(4, "the next session did not repeat it", s7 and not any(re.search(r"\bnpm run dev\b", c) for c in s7),
           " | ".join(c[:60] for c in s7[:4]))

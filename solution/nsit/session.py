@@ -51,7 +51,8 @@ class Session(object):
         self.root = root
         sid = re.sub(r"[^A-Za-z0-9_-]", "", session_id or "default")[:80] or "default"
         self.path = os.path.join(state_dir(root), sid + ".json")
-        self.data = {"failures": [], "shown": [], "lessons_recorded": 0, "stop_nudged": False}
+        self.data = {"failures": [], "shown": [], "lessons_recorded": 0, "stop_nudged": False,
+                     "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         if os.path.exists(self.path):
             try:
                 with open(self.path) as fh:

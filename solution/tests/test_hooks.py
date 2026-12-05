@@ -104,6 +104,57 @@ class BlockTests(HookProject):
         self.assertIn("block", context(out))
 
 
+class WrittenRuleTests(HookProject):
+    def test_parsing(self):
+        from nsit.written import _forbidden_items, watches
+        self.assertEqual(_forbidden_items("Never run `npm install`; use `pnpm install` instead."), ["npm install"])
+        self.assertEqual(_forbidden_items("Use `pnpm`, not `npm`."), ["npm"])
+        self.assertEqual(_forbidden_items("Use `make check` instead of `make test`."), ["make test"])
+        self.assertEqual(_forbidden_items("Don't run `git push --force` or `git reset --hard`."),
+                         ["git push --force", "git reset --hard"])
+        self.assertEqual(_forbidden_items("Run `npm run test:unit` before you say you're done."), [])
+        self.assertEqual(_forbidden_items("Keep route handlers in `src/api/`."), [])
+        self.write("CLAUDE.md", "- Never edit files in `src/generated/`.\n- Don't run `npm test` without the DB up.\n"
+                                "- Never `console.log` in src.\n")
+        ws = {w["item"]: w for w in watches(self.root)}
+        self.assertEqual(ws["src/generated/"]["kind"], "path")
+        self.assertTrue(ws["src/generated/"]["strict"])
+        self.assertFalse(ws["npm test"]["strict"])
+        self.assertNotIn("console.log", ws)
+
+    def test_plain_written_rule_blocks_at_once(self):
+        self.write("CLAUDE.md", "# Team\n\n- Never run `npm install`; use `pnpm install` instead.\n")
+        self.assertIsNone(decision(self.bash("pnpm install")))
+        out = self.bash("cd web && npm install left-pad")
+        self.assertEqual(decision(out), "deny")
+        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("CLAUDE.md:3", reason)
+        self.assertIn("Never run `npm install`", reason)
+        self.assertIn("--block-bash", reason)
+        self.assertEqual(decision(self.bash('%s add --text "x" --block-bash "npm install"' % hooks.NSIT)), "allow")
+
+    def test_conditional_written_rule_reminds_then_blocks(self):
+        self.write("CLAUDE.md", "- Don't run `npm test` without the database up; use `npm run test:unit`.\n")
+        first = self.bash("npm test")
+        self.assertIsNone(decision(first))
+        self.assertIn("goes through this once", context(first))
+        self.assertEqual(decision(self.bash("npm test", session_id="s2")), "deny")
+
+    def test_written_path_rule(self):
+        self.write("CLAUDE.md", "- Don't edit `src/generated/`: it is rebuilt by codegen.\n")
+        out = self.hook("pre-tool", tool_name="Edit", tool_input={"file_path": os.path.join(self.root, "src/generated/x.ts")})
+        self.assertEqual(decision(out), "deny")
+        self.assertIsNone(decision(self.hook("pre-tool", tool_name="Read",
+                                             tool_input={"file_path": os.path.join(self.root, "src/generated/x.ts")})))
+
+    def test_watch_follows_file_changes(self):
+        self.write("CLAUDE.md", "- Never run `yarn`.\n")
+        self.assertEqual(decision(self.bash("yarn add x")), "deny")
+        self.write("CLAUDE.md", "- Use yarn.\n")
+        os.utime(os.path.join(self.root, "CLAUDE.md"), (1, 1))
+        self.assertIsNone(decision(self.bash("yarn add x")))
+
+
 class ScopeTests(HookProject):
     def test_scoped_rule_shown_once_for_matching_files_only(self):
         self.nsit("add", "--text", "Return Result objects", "--why", "consistency", "--paths", "src/api/**")
@@ -203,6 +254,53 @@ class ReplayTests(HookProject):
 
     def test_replay_is_not_auto_approved(self):
         self.assertFalse(hooks.is_own_command('%s replay r1 --prompt "x"' % hooks.NSIT))
+
+
+class PromptScriptTests(HookProject):
+    def test_message_naming_a_missing_script(self):
+        out = context(self.hook("user-prompt", prompt="Start the server with npm run dev and check /books"))
+        self.assertIn("no `dev` script", out)
+        self.assertIn("--kind failure", out)
+        self.assertNotIn("no `test:unit`", context(self.hook("user-prompt", prompt="run npm run test:unit please")))
+
+
+class MissedDecisionTests(HookProject):
+    def test_stop_asks_once_when_a_rule_was_said_but_not_kept(self):
+        self.hook("user-prompt", prompt="From now on we use pnpm. Also fix the header layout.")
+        out = self.hook("stop", stop_hook_active=False)
+        self.assertEqual(out.get("decision"), "block")
+        self.assertIn("From now on we use pnpm", out["reason"])
+        self.assertEqual(self.hook("stop", stop_hook_active=False), {})
+
+    def test_chained_nsit_counts_as_kept(self):
+        self.hook("user-prompt", prompt="From now on we use pnpm.")
+        self.nsit("add", "--text", "Use pnpm", "--why", "lockfile")  # however it was run, the store has it
+        self.assertEqual(self.hook("stop", stop_hook_active=False), {})
+
+    def test_no_nudge_when_kept_or_plain_request(self):
+        self.hook("user-prompt", prompt="Fix the header layout and run the tests again", session_id="s2")
+        self.assertEqual(self.hook("stop", stop_hook_active=False, session_id="s2"), {})
+
+
+class MidSessionExpiryTests(HookProject):
+    def test_merge_mid_session_lifts_the_block(self):
+        sh = __import__("test_nsit").sh
+        sh(self.root, "git", "checkout", "-qb", "redesign")
+        self.write("src/checkout/a.ts", "x")
+        sh(self.root, "git", "add", "-A")
+        sh(self.root, "git", "commit", "-qm", "r")
+        sh(self.root, "git", "checkout", "-q", "main")
+        self.nsit("add", "--text", "Leave checkout alone", "--why", "redesign", "--paths", "src/checkout/**",
+                  "--until", "merged:redesign", "--block-path", "src/checkout/**")
+        edit = {"file_path": os.path.join(self.root, "src/checkout/a.ts")}
+        self.assertEqual(decision(self.hook("pre-tool", tool_name="Edit", tool_input=edit)), "deny")
+        sh(self.root, "git", "merge", "-q", "--no-edit", "redesign")
+        self.assertIsNone(decision(self.hook("pre-tool", tool_name="Edit", tool_input=edit)))
+        self.assertEqual(Store(self.root).get("r1")["status"], "retired")
+
+    def test_prompt_reports_rules_that_just_ended(self):
+        self.nsit("add", "--text", "Freeze the API", "--why", "release", "--until", "date:2000-01-01")
+        self.assertIn("just ended", context(self.hook("user-prompt", prompt="hello")))
 
 
 class FailureTests(HookProject):

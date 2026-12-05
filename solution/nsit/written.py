@@ -1,0 +1,87 @@
+"""Watch the rules people wrote by hand in CLAUDE.md and .claude/rules/.
+
+A hand-written line that forbids a command or a path in backticks becomes a watch:
+  "Never run `npm install`."               -> the command `npm install`
+  "Use `pnpm`, not `npm`."                 -> the command `npm`
+  "Use `make check` instead of `make test`" -> the command `make test`
+  "Don't edit anything in `src/generated/`" -> edits to that path
+The first break goes through with a reminder that quotes the line (we read it, we didn't write it);
+when the written rule is broken again, the action is blocked. Breaks are counted in the store.
+"""
+import hashlib
+import re
+
+from .stale import handwritten_lines
+
+_NEG = re.compile(r"\b(never|don'?t|do not|does not|must not|mustn'?t|should not|shouldn'?t|avoid|stop|no longer|"
+                  r"not|instead of|rather than|forbidden|banned|prohibited)\b", re.I)
+_ONE_ONLY = {"not", "instead of", "rather than"}  # "use A, not B": only the next item is forbidden
+_POSITIVE = re.compile(r"\b(use|prefer|run|instead|rather|but|always)\b", re.I)
+_CLAUSE_END = re.compile(r"[.;:!?](\s|$)|\s[-–—]\s|\bbut\b", re.I)
+_CODE = re.compile(r"`([^`\n]+)`")
+_PROGRAMS = {"npm", "pnpm", "yarn", "bun", "npx", "node", "deno", "pip", "pip3", "python", "python3", "pytest", "uv",
+             "poetry", "make", "just", "cargo", "go", "docker", "docker-compose", "kubectl", "terraform", "git", "gh",
+             "rm", "mv", "sudo", "curl", "wget", "brew", "apt", "apt-get", "bundle", "rails", "rake", "mvn",
+             "gradle", "./gradlew", "dotnet", "composer", "php", "rsync", "ssh", "scp", "psql", "mysql", "redis-cli",
+             "prisma", "drizzle-kit", "alembic", "jest", "vitest", "eslint", "prettier", "tsc", "ruff", "black"}
+
+
+def _forbidden_items(line):
+    """Backticked items a line forbids."""
+    items = []
+    for m in _NEG.finditer(line):
+        word = m.group(1).lower()
+        rest = line[m.end():]
+        end = _CLAUSE_END.search(rest)
+        clause = rest[:end.start()] if end else rest
+        found = []
+        pos = 0
+        for c in _CODE.finditer(clause):
+            between = clause[pos:c.start()]
+            if found and _POSITIVE.search(between):
+                break  # "never run `X`, use `Y`": stop before the allowed one
+            found.append(c.group(1).strip())
+            pos = c.end()
+            if word in _ONE_ONLY:
+                break
+        items += found
+    return items
+
+
+def _is_command(item):
+    words = item.split()
+    return bool(words) and (words[0] in _PROGRAMS or words[0].startswith("./")) and "/" not in words[0][2:]
+
+
+def _is_path(item):
+    return " " not in item and ("/" in item or item.endswith("/")) and not item.startswith(("http", "-"))
+
+
+def command_regex(cmd):
+    words = [re.escape(w) for w in cmd.split()]
+    return r"(^|[;&|(]\s*|\s)" + r"\s+".join(words) + r"(\s|$|;|&|\|)"
+
+
+_CONDITION = re.compile(r"\b(without|unless|except|only|when|if|before|after|until|outside|while|during|on main|"
+                        r"in production|in prod|in ci)\b", re.I)
+
+
+def watches(root, lines=None):
+    """Every watch derived from hand-written lines: dicts with id, where, line, kind, item, pattern, strict.
+
+    strict: the line forbids it outright, so it is blocked from the first break. A line with a condition
+    ("without", "unless", "only when"...) can't be judged by a pattern: the first break gets a reminder.
+    """
+    out = []
+    for where, line in (lines if lines is not None else handwritten_lines(root)):
+        for item in dict.fromkeys(_forbidden_items(line)):
+            if _is_command(item):
+                kind, pattern = "bash", command_regex(item)
+            elif _is_path(item):
+                kind, pattern = "path", item[2:] if item.startswith("./") else item
+            else:
+                continue
+            wid = "w" + hashlib.sha1((line + "|" + item).encode("utf-8")).hexdigest()[:8]
+            out.append({"id": wid, "where": where, "line": line, "kind": kind, "item": item, "pattern": pattern,
+                        "strict": not _CONDITION.search(line)})
+    return out

@@ -158,6 +158,31 @@ def check_text(text, repo):
     return problems
 
 
+_RUN_RE = re.compile(r"\b(npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:._-]+)")
+
+
+def prompt_problems(text, root):
+    """Package scripts named in a message (`npm run x`, or any `pnpm x` in backticks) that don't exist."""
+    repo = Repo(root)
+    if not repo.scripts():
+        return []
+    found = [(m.group(0), m.group(1), m.group(2)) for m in _RUN_RE.finditer(text or "")]
+    for code in _CODE_RE.findall(text or ""):
+        for m in _SCRIPT_RE.finditer(code):
+            if m.group(2) not in PM_BUILTINS:
+                found.append((m.group(0), m.group(1), m.group(2)))
+    out, seen = [], set()
+    for said, pm, script in found:
+        if script in seen or script in repo.scripts():
+            continue
+        seen.add(script)
+        near = difflib.get_close_matches(script, list(repo.scripts()), n=1, cutoff=0.4)
+        if not near and script in ("dev", "serve", "server", "start:dev", "watch"):
+            near = [s for s in ("start", "dev", "serve") if s in repo.scripts()][:1]
+        out.append((said, script, ("%s run %s" % (pm, near[0])) if near else None, sorted(repo.scripts())))
+    return out
+
+
 def check_rules(store, repo):
     out = []
     for r in store.active():
@@ -213,10 +238,10 @@ def check_files(root, repo):
     return out
 
 
-def handwritten_lines(root):
+def handwritten_lines(root, files=None):
     """(where, text) for each instruction line written by hand (outside the plugin's own section and files)."""
     out = []
-    for path in instruction_files(root):
+    for path in (files if files is not None else instruction_files(root)):
         try:
             with open(path, errors="ignore") as fh:
                 lines = fh.read().split("\n")

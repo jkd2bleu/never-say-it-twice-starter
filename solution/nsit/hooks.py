@@ -16,11 +16,12 @@ import shlex
 import sys
 
 from . import paths as P
-from . import render
+from . import conditions, render, written
+from .stale import handwritten_lines, instruction_files, prompt_problems
 from .cli import run_checks
 from .redact import Redactor
 from .session import Session, Usage, cleanup, ensure_ignored
-from .store import Store, project_root
+from .store import Store, now_iso, project_root
 
 PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NSIT = os.path.join(PLUGIN_ROOT, "bin", "nsit")
@@ -109,7 +110,7 @@ def moment_rules(store, text):
 
 # ------------------------------------------------------------------ SessionStart
 HOW_TO = """never-say-it-twice keeps this project's rules (decisions, conventions, lessons from failures) in CLAUDE.md and .claude/rules/nsit-*.md, each with why, who said it, where it applies and when it ends.
-Keep them current with this command (run it in Bash; it needs no approval):
+Keep them current with this command (run it in Bash as a command of its own, not chained with && or after other lines, and it needs no approval):
   {nsit} add --text "<one short instruction>" --why "<reason>" --quote "<their words>" [--paths "<glob>"] [--when "<task>"] [--until "<condition>"] [--topic <key>] [--block-bash "<regex>" | --block-path "<glob>" | --block-content "<regex>"]
   {nsit} replace <id> --text "..."   (when a rule changed: never add a rule that contradicts an old one)
   {nsit} block <id> --bash "<regex>" | --path "<glob>"   (a rule that got broken again: block it instead of reminding)
@@ -188,6 +189,12 @@ _AGAIN_RE = re.compile(r"\b(again|(i|we) (already )?(told|said|asked)|keeps? (do
 _ASK_RULES_RE = re.compile(r"\b((what|which|list|show|tell me|remind me)\b.{0,40}\b(rules?|conventions?|decisions?|agreed|guidelines?)"
                            r"|what (did|have) (we|i) (agree|decide|say)|what do you (know|remember) about (this|the) project)\b", re.I)
 
+# Stronger cues: a message with one of these very likely sets a rule, so the Stop check follows up on it.
+_STRONG_RE = re.compile(
+    r"\b(from now on|going forward|in (the )?future|next time|always|never|don'?t ever|we (decided|agreed|chose)|"
+    r"let'?s (always|never|keep)|the rule is|our convention|until|for now|leave .{1,60} alone|don'?t touch|"
+    r"remember( that|:)|keep in mind|instead of|rather than|not .{1,30} anymore)\b", re.I)
+
 PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with the reason they gave (or the one you can infer, say so), --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --block-bash/--block-path/--block-content (with --instead) when it forbids a concrete command, files, or code: a hook then denies the action. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
 
 AGAIN_NOTE = """never-say-it-twice: the person says a rule was broken again. A reminder was not enough, so block the action: if a kept rule covers it, run `{nsit} block <id> --bash "<regex of the command>"` (or --path "<glob>" for files it may not touch, or --content "<regex>" for code that may not be added to the rule's files) with --instead "<the right way>"; if no rule covers it yet, `add` it with --block-bash/--block-path/--block-content. Then fix what was done wrong."""
@@ -200,10 +207,25 @@ def user_prompt(data):
     root = root_for(data)
     store = Store(root)
     parts = []
+    ended = expire_now(store, store.active())
+    if ended:
+        parts.append("never-say-it-twice: rules that just ended (their condition is met; edits they blocked are "
+                     "allowed again):\n" + "\n".join("  - %s: %s" % (short(r), d) for r, d in ended))
+    if _STRONG_RE.search(prompt):
+        sess = Session(root, data.get("session_id"))
+        sess.data["pending_decision"] = {"prompt": Redactor(root)(re.sub(r"\s+", " ", prompt))[:200],
+                                         "since": now_iso(), "nudged": False}
+        sess.save()
     if _AGAIN_RE.search(prompt):
         parts.append(AGAIN_NOTE.format(nsit=nsit_cmd()))
     elif _CUE_RE.search(prompt):
         parts.append(PROMPT_NOTE.format(nsit=nsit_cmd()))
+    for said, script, guess, scripts in prompt_problems(prompt, root):
+        parts.append("never-say-it-twice: the message mentions `%s`, but package.json has no `%s` script (it has: %s)%s. "
+                     "Tell the person, use the right one, and keep it so the next session knows: %s add --kind failure "
+                     "--text \"<use this, there is no %s>\" --why \"package.json has no %s script\"" % (
+                         said, script, ", ".join(scripts), ("; probably `%s`" % guess) if guess else "", nsit_cmd(),
+                         said, script))
     if _ASK_RULES_RE.search(prompt) and store.active():
         parts.append("never-say-it-twice: every rule kept for this project (folder and task rules included, which are "
                       "otherwise shown only where they apply):\n" + "\n".join(
@@ -305,6 +327,73 @@ def _writes(command):
     return bool(_WRITE_CMD.search(command))
 
 
+def current_watches(root, sess):
+    """Watches from hand-written lines, recomputed only when an instruction file changed."""
+    files = sess.data.get("instruction_files")
+    if files is None:
+        files = instruction_files(root)
+        sess.data["instruction_files"] = files
+    sig = []
+    for f in files:
+        try:
+            sig.append("%s:%s" % (f, os.path.getmtime(f)))
+        except OSError:
+            sig.append(f + ":gone")
+    sig = "|".join(sig)
+    if sess.data.get("watch_sig") != sig:
+        sess.data["watch_sig"] = sig
+        sess.data["watches"] = written.watches(root, handwritten_lines(root, [f for f in files if os.path.exists(f)]))
+    return sess.data.get("watches") or []
+
+
+def watch_hits(watches, tool, inp, touched):
+    hits = []
+    for w in watches:
+        if w["kind"] == "bash" and tool == "Bash":
+            try:
+                if re.search(w["pattern"], inp.get("command", "")):
+                    hits.append(w)
+            except re.error:
+                pass
+        elif w["kind"] == "path" and touched and (tool in EDIT_TOOLS or (tool == "Bash" and _writes(inp.get("command", "")))):
+            if any(P.matches(w["pattern"], t) for t in touched):
+                hits.append(w)
+    return hits
+
+
+def watch_reason(w, keep_hint):
+    lines = ["Blocked by never-say-it-twice: this breaks a rule written in %s: \"%s\"" % (w["where"], w["line"])]
+    lines.append("Skip only this action: carry on with the rest of the task that does not break the rule, then tell "
+                 "the person in one line what you left out and why.")
+    lines.append(keep_hint)
+    lines.append("If the line does not mean this case, tell the person and let them reword or remove it.")
+    return "\n".join(lines)
+
+
+def keep_hint_for(w):
+    flag = "--block-bash" if w["kind"] == "bash" else "--block-path"
+    pattern = w["pattern"] if w["kind"] == "bash" else w["item"]
+    return ("To give it a reason and a source, keep it as a rule and remove the hand-written line: %s add --text \"...\" "
+            "--why \"...\" %s %s --instead \"...\"" % (nsit_cmd(), flag, shlex.quote(pattern)))
+
+
+def expire_now(store, rules):
+    """Retire the given rules whose end condition is met right now. Returns [(rule, detail)]."""
+    ended = []
+    for r in rules:
+        if r.get("status") != "active" or not r.get("until"):
+            continue
+        met, detail = conditions.check(r["until"], store.root)
+        if met:
+            store.retire(r, "its end condition was met: %s" % detail)
+            store.log("expired", rule=r["id"], reason=detail)
+            ended.append((r, detail))
+    if ended:
+        store.save()
+        render.render(store)
+    return ended
+
+
 def block_reason(r):
     enf = r["enforce"]
     lines = ["Blocked by never-say-it-twice: this breaks the project rule %s." % short(r)]
@@ -325,20 +414,22 @@ def pre_tool(data):
     inp = data.get("tool_input") or {}
     if tool == "Bash" and is_own_command(inp.get("command", "")):
         cmd = inp.get("command", "")
-        if "--kind failure" in cmd or "--kind=failure" in cmd:
+        if re.search(r"\s(add|replace|block|retire)\s", " %s " % cmd):
             root = root_for(data)
             sess = Session(root, data.get("session_id"))
-            sess.data["lessons_recorded"] += 1
+            sess.data["rule_writes"] = sess.data.get("rule_writes", 0) + 1
+            if "--kind failure" in cmd or "--kind=failure" in cmd:
+                sess.data["lessons_recorded"] += 1
             sess.save()
         emit("PreToolUse", permissionDecision="allow",
              permissionDecisionReason="never-say-it-twice: its own rule command")
         return
     root = root_for(data)
     store = Store(root)
-    if not store.active():
-        return
     touched = P.tool_paths(tool, inp, root, data.get("cwd"))
     broken = breaks(store, tool, inp, touched)
+    if broken and expire_now(store, broken):
+        broken = [r for r in broken if r.get("status") == "active"]
     came_up = [r["id"] for r in broken]
     came_up += [r["id"] for r in store.active() if r.get("paths")
                 and any(P.matches(g, t) for g in r["paths"] for t in touched)]
@@ -361,6 +452,36 @@ def pre_tool(data):
                             ", ".join(r["id"] for r in blocking))
         return
     parts = []
+    sess = Session(root, data.get("session_id"))
+    hits = watch_hits(current_watches(root, sess), tool, inp, touched)
+    sess.save()
+    if hits:
+        counts = store.data.setdefault("watched", {})
+        deny = []
+        for w in hits:
+            c = counts.setdefault(w["id"], {"where": w["where"], "line": w["line"], "item": w["item"], "breaks": 0,
+                                             "blocked": 0})
+            c["where"], c["line"] = w["where"], w["line"]
+            if w["strict"] or c["breaks"] >= 1:
+                c["blocked"] += 1
+                deny.append(w)
+            else:
+                c["breaks"] += 1
+                store.log("broken", watch=w["id"], where=w["where"])
+                parts.append("never-say-it-twice: this breaks a rule written in %s: \"%s\". The line has a condition the "
+                             "plugin can't check, so it goes through this once; if it is broken again it will be "
+                             "blocked. If the condition doesn't allow it here, undo it and do it the project's way. %s"
+                             % (w["where"], w["line"], keep_hint_for(w)))
+        if deny:
+            for w in deny:
+                store.log("blocked", watch=w["id"], where=w["where"])
+            store.save()
+            emit("PreToolUse", permissionDecision="deny",
+                 permissionDecisionReason="\n\n".join(watch_reason(w, keep_hint_for(w)) for w in deny),
+                 system_message="never-say-it-twice blocked an action that breaks %s" %
+                                ", ".join(sorted(set(w["where"] for w in deny))))
+            return
+        store.save()
     if broken:
         for r in broken:
             r["enforce"]["breaks"] = r["enforce"].get("breaks", 0) + 1
@@ -373,7 +494,6 @@ def pre_tool(data):
                          "; ".join(short(r) for r in broken),
                          "".join(" (instead: %s)" % r["enforce"]["instead"] for r in broken if r["enforce"].get("instead"))))
     # Rules for the files and the moment this action is about.
-    sess = Session(root, data.get("session_id"))
     scoped = [r for r in store.active() if r.get("paths") and r not in broken
               and any(P.matches(g, t) for g in r["paths"] for t in touched)]
     if tool == "Bash":
@@ -501,27 +621,45 @@ def post_tool(data):
             f["command"], f["error"][:160] or "no output", red(cmd)[:200], nsit_cmd())))
 
 
+_WRITES = ("added", "replaced", "unchanged", "retired", "blocked-by-command")
+
+
+def rules_written_since(store, since):
+    """True when a rule was kept, changed or retired at or after `since`, however nsit was run."""
+    return any(ev.get("kind") in _WRITES and ev.get("on", "") >= since for ev in store.data.get("events", []))
+
+
 def stop(data):
     if data.get("stop_hook_active"):
         return
     root = root_for(data)
     sess = Session(root, data.get("session_id"))
-    if sess.data.get("stop_nudged") or sess.data.get("lessons_recorded"):
+    reasons = []
+    pend = sess.data.get("pending_decision")
+    if pend and not pend.get("nudged") and not rules_written_since(Store(root), pend.get("since", "")):
+        pend["nudged"] = True
+        reasons.append("The person's last message looked like it sets a rule: \"%s\". Nothing was kept for it. If it "
+                       "states a decision, convention, correction or temporary rule meant to last beyond this task, "
+                       "keep it now with `%s add` (see the remember skill), or `replace <id>` if it changes a kept rule. "
+                       "If it was only about this task, just finish." % (pend["prompt"], nsit_cmd()))
+    store = Store(root)
+    lesson_kept = any(r.get("source", {}).get("kind") == "failure" and r.get("created", "") >= sess.data.get("started", "~")
+                      for r in store.rules)
+    if not sess.data.get("stop_nudged") and not sess.data.get("lessons_recorded") and not lesson_kept:
+        pairs = [f for f in sess.data["failures"] if f.get("resolved_by") or f.get("telling")]
+        if pairs:
+            sess.data["stop_nudged"] = True
+            listing = "\n".join("  - `%s` failed (%s)%s" % (
+                f["command"], f["error"][:120], ("; `%s` worked" % f["resolved_by"]) if f.get("resolved_by") else "")
+                for f in pairs[-5:])
+            reasons.append("Check what went wrong in this session:\n%s\nIf any of these shows how the project really "
+                           "works, keep it with `%s add --kind failure ...`. If they were one-off mistakes, skip it."
+                           % (listing, nsit_cmd()))
+    if not reasons:
         return
-    pairs = [f for f in sess.data["failures"] if f.get("resolved_by") or f.get("telling")]
-    if not pairs:
-        return
-    sess.data["stop_nudged"] = True
     sess.save()
-    listing = "\n".join("  - `%s` failed (%s)%s" % (
-        f["command"], f["error"][:120], ("; `%s` worked" % f["resolved_by"]) if f.get("resolved_by") else "")
-        for f in pairs[-5:])
-    sys.stdout.write(json.dumps({
-        "decision": "block",
-        "reason": "never-say-it-twice: before you finish, check what went wrong in this session:\n%s\n"
-                  "If any of these shows how the project really works, keep it with `%s add --kind failure ...` "
-                  "(see the remember skill), then finish. If they were one-off mistakes, just finish." % (listing, nsit_cmd()),
-    }))
+    sys.stdout.write(json.dumps({"decision": "block",
+                                 "reason": "never-say-it-twice, before you finish:\n\n" + "\n\n".join(reasons)}))
 
 
 HANDLERS = {
