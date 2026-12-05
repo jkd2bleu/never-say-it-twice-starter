@@ -323,9 +323,13 @@ class SourceScopeTests(HookProject):
         _, out = self.nsit("add", "--text", "Store prices as integer cents", "--why", "rounding bugs",
                            "--paths", "src/**")
         self.assertIn("Scope check (r1)", out)
+        self.assertIn("was not kept", out)
+        self.assertEqual(Store(self.root).get("r1")["paths"], [])  # what the person said: the whole project
+        self.assertIn("Store prices as integer cents", self.read("CLAUDE.md"))
+        self.nsit("replace", "r1", "--text", "Store prices as integer cents", "--paths", "src/**", "--scoped")
+        self.assertEqual(Store(self.root).get("r1")["paths"], ["src/**"])  # on purpose
         self.nsit("replace", "r1", "--text", "Store prices as integer cents", "--everywhere")
         self.assertEqual(Store(self.root).get("r1")["paths"], [])
-        self.assertIn("Store prices as integer cents", self.read("CLAUDE.md"))
         self.hook("user-prompt", prompt="In src/api/ handlers must return null, never undefined, the frontend checks null")
         _, out = self.nsit("add", "--text", "Handlers return null, never undefined", "--why", "frontend checks null",
                            "--paths", "src/api/**")
@@ -512,6 +516,15 @@ class FailureTests(HookProject):
         self.assertNotIn("quote", src)
         self.assertIn("Cannot find module", src["failed"]["error"])
         self.assertIn("learned from the error", self.read("CLAUDE.md"))
+
+    def test_error_from_another_program_in_the_command_is_not_the_source(self):
+        # Seen on express: `sed ... && npx mocha ...` failed in sed, and was cited for an npm-install lesson.
+        self.hook("post-failure", tool_name="Bash",
+                  tool_input={"command": "sed -i \"s/a/b/\" x.js && npx mocha test/hello.js 2>&1 | tail -8"},
+                  error='Exit code 1 sed: 1: "x.js": invalid command code e')
+        self.nsit("add", "--kind", "failure", "--text", "Run npm install before running tests with mocha",
+                  "--why", "npx mocha failed with MODULE_NOT_FOUND because node_modules was missing")
+        self.assertNotIn("failed", Store(self.root).get("r1")["source"])
 
     def test_lesson_from_a_wrong_request(self):
         self.hook("user-prompt", prompt="Start it with npm run dev")

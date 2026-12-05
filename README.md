@@ -107,7 +107,7 @@ A reason says what goes wrong without the rule ("console.log output leaks into u
 
 The same commands also check where a rule came from and where it applies, and print what to fix:
 - **Source check:** the message says someone else decided ("Priya decided…") → the rule should name them (`--by "Priya"`, shown as "said by Priya (reported by …)"). A `--by` name the message never gave is ignored.
-- **Scope check:** a folder scope the person never mentioned is questioned (`--everywhere` clears it), and a rule the message ties to a task ("when we add a migration…") is asked to carry it (`--when`), so it comes up only for that task.
+- **Scope check:** a folder scope the person's message never mentions is not kept: the rule holds for the whole project, as they said it (`--scoped` keeps it on purpose, `--everywhere` clears one), and a rule the message ties to a task ("when we add a migration…") is asked to carry it (`--when`), so it comes up only for that task.
 - **Text check:** a rule that mentions tokens, passwords or keys the person didn't ask to record is questioned. One instruction per rule.
 
 A lesson learned from a failure cites the failure (the command and its error), never the request or an error message dressed up as the person's words.
@@ -181,9 +181,9 @@ Beyond the six jobs:
 
 ## How it was tested
 
-- **Unit tests:** 86, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules, replay and the cross-platform behaviour (`python3 -m unittest discover -s solution/tests`).
+- **Unit tests:** 87, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules, replay and the cross-platform behaviour (`python3 -m unittest discover -s solution/tests`).
 - **Scenario runs:** `demo/run-scenarios.sh` plays 11 fresh sessions (only this plugin loaded, like `./try-plugin`) on the bookshelf sample project and `demo/check-run.py` scores 18 checks across the six jobs. Three runs in parallel passed 53 of 54 checks; the miss (recalling a folder-only rule when asked "what rules do we have?") was fixed. The latest full run passed 18 of 18.
-- **Graded like the final round:** the scenario (13 sessions, including a rule for one kind of task) run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Latest full run: 66 of 66 checks across the three tries, video dry run 20 of 20, express 20 of 21, judge scores 10, 9, 9 (bookshelf), 9 (express), 9 (dry run); every kept rule had all three; no duplicates, contradictions or secrets.
+- **Graded like the final round:** the scenario (13 sessions, including a rule for one kind of task) run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Latest full run: 66 of 66 checks across the three tries, express 21 of 21, judge scores 9, 10, 9 (bookshelf) and 8 (express); every kept rule had all three; no duplicates, contradictions or secrets.
 - **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed (twice).
 - **Linux:** the unit tests and a hook session end to end (through the launcher, the way Claude Code calls it) in containers with Python 3.8 and 3.13 on Debian (`dash` as `sh`) and Python 3.12 on Alpine (BusyBox `sh`): 65 of 65 tests on each (`demo/linux-check.sh`).
 - **CI on all three systems:** `.github/workflows/tests.yml` runs the unit tests and `demo/smoke.sh` (a hook session through the launcher: stale line flagged, decision noticed, rule kept in UTF-8, written rule blocked, own command auto-approved) on Ubuntu, macOS and Windows (Git Bash), with Python 3.9 and 3.13. It calls no model and needs no secrets.

@@ -83,6 +83,13 @@ def cmd_add(args, store, clean, replaces=None):
         topic=args.topic or (base or {}).get("topic"),
         enforce=_enforce(args, clean, (base or {}).get("enforce")) or (base or {}).get("enforce"),
     )
+    scope_dropped = None
+    if (args.paths and not everywhere and not getattr(args, "scoped", False) and said_now and args.kind == "user"
+            and not (args.block_content or args.watch_content)
+            and sorted(rule["paths"]) != sorted((base or {}).get("paths") or [])
+            and not _mentions(said_now, rule["paths"])):
+        # The person never named these files: keep what they said (the whole project), not a narrower guess.
+        scope_dropped, rule["paths"] = rule["paths"], list((base or {}).get("paths") or [])
     if everywhere:
         rule["_clear_scope"] = True
     me = person(store.root)
@@ -127,6 +134,12 @@ def cmd_add(args, store, clean, replaces=None):
         for where, line in stale.similar_handwritten(store.root, rule["text"]):
             print("A hand-written line says nearly the same: %s \"%s\". Remove it (or fix it if it is out of date), "
                   "so there is one line: the kept rule has the why and the source." % (where, line[:100]))
+    if scope_dropped:
+        print("Scope check (%s): --paths %s was not kept: the person's message doesn't mention those files, so the "
+              "rule holds for %s. If it really is only about them, run: nsit replace %s --text \"...\" --paths \"%s\" "
+              "--scoped" % (rule["id"], ", ".join(scope_dropped),
+                            ", ".join(rule["paths"]) if rule["paths"] else "the whole project", rule["id"],
+                            ",".join(scope_dropped)))
     if by_ignored:
         print("Source check (%s): --by \"%s\" was ignored: the person's message doesn't name them, so the rule is "
               "recorded as said by the person you are talking to." % (rule["id"], by_ignored))
@@ -146,6 +159,10 @@ def _about(failed, rule):
     text = (rule["text"] + " " + (rule.get("why") or "")).lower()
     word = lambda w: re.search(r"(?<![a-z0-9_])%s(?![a-z0-9_])" % re.escape(w), text) is not None
     target = _target(failed.get("command", "")).lower().strip("'\"")
+    erring = re.match(r"\s*(?:Exit code \d+\s+)?([A-Za-z][\w.-]*): ", failed.get("error", ""))
+    if erring and erring.group(1).lower() not in ("sh", "bash", "zsh", "error", "npm", "node") \
+            and not word(erring.group(1).lower()):
+        return 0  # the error came from another program in the command (sed, grep...), not from what the lesson is about
     telling = bool(failed.get("from_message") or _TELLING.search(failed.get("error", "")))
     if target and target != "<code>" and "/" not in target and not re.search(r"\.[a-z0-9]{1,5}$", target) \
             and word(target):
@@ -216,6 +233,14 @@ _TASK_CUE = re.compile(r"\b(when(ever)? (we|you|i|someone|adding|writing|creatin
 _CREDENTIAL = re.compile(r"\b(api[ _-]?tokens?|tokens?|passwords?|secrets?|api[ _-]?keys?|credentials?)\b", re.I)
 
 
+def _mentions(said, globs):
+    """Does the person's message name any folder or file word of these globs (src, checkout, api, sql...)?"""
+    words = set()
+    for g in globs:
+        words |= set(re.findall(r"[a-z0-9_]{3,}", g.lower()))
+    return not words or bool(words & set(re.findall(r"[a-z0-9_]{3,}", (said or "").lower())))
+
+
 def source_scope_problems(rule, args, said, base=None):
     """Notes about who said it, where it applies and what it holds. The rule is kept either way."""
     out = []
@@ -226,15 +251,6 @@ def source_scope_problems(rule, args, said, base=None):
                 rule["source"].get("by") or ""):
             out.append("Source check (<id>): the message says %s %s this. If the rule is theirs, name them: "
                        "nsit replace <id> --text \"...\" --by \"%s\"" % (m.group(1), m.group(2), m.group(1)))
-    inherited = base is not None and sorted(base.get("paths") or []) == sorted(rule.get("paths") or [])
-    if said and kind == "user" and rule.get("paths") and not inherited:  # a scope the old rule had is not in question
-        words = set()
-        for g in rule["paths"]:
-            words |= {w for w in re.findall(r"[a-z0-9_]{3,}", g.lower())}
-        if words and not (words & set(re.findall(r"[a-z0-9_]{3,}", said.lower()))):
-            out.append("Scope check (<id>): the person's message doesn't mention %s. Keep a folder scope only if the "
-                       "rule really is about those files; if it holds for the whole project, run: "
-                       "nsit replace <id> --text \"...\" --everywhere" % ", ".join("`%s`" % g for g in rule["paths"]))
     if said and kind == "user" and not rule.get("paths") and not rule.get("when") and not args.everywhere \
             and base is None:
         m = _TASK_CUE.search(said)
@@ -495,6 +511,8 @@ def main(argv=None):
         p.add_argument("--watch-path", help=argparse.SUPPRESS)
         p.add_argument("--watch-content", help=argparse.SUPPRESS)
         p.add_argument("--instead", help="what to do instead, shown when the action is blocked")
+        p.add_argument("--scoped", action="store_true",
+                       help="keep --paths although the person's message doesn't name those files")
         p.add_argument("--everywhere", action="store_true",
                        help="the rule holds for the whole project: clears --paths and --when")
         p.add_argument("--failed", help="with --kind failure: the command that failed (default: the session's latest failure)")
