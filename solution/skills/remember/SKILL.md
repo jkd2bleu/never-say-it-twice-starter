@@ -1,0 +1,50 @@
+---
+name: remember
+description: Keep a project rule, decision, convention or lesson so later sessions know it, with why, who said it, where it applies and when it ends. Use when the person states a decision or preference, says to leave something alone "until" something happens, corrects you, or when a command failed and you found out how the project really works. Also use to change or end a rule that is out of date.
+---
+
+# Keep a project rule
+
+Rules are kept with the plugin's `nsit` command. Never edit the plugin's section of `CLAUDE.md` or the `.claude/rules/nsit-*.md` files by hand: `nsit` regenerates them.
+
+The command is `${CLAUDE_PLUGIN_ROOT}/bin/nsit` (the session start note shows the full path). It runs without asking for approval.
+
+## Decide first
+
+- **Keep it** when it should still hold tomorrow: a decision, a convention, a preference, a restriction for a while, a correction of something you did, or how the project really works after something failed.
+- **Don't keep** a one-off request about the current task ("make this button blue"), or anything you only guessed.
+- **Change, don't add**: if it updates or contradicts a rule already kept (see the `id` at the end of each rule in `CLAUDE.md` or `.claude/rules/`), use `nsit replace <id>`. Saying the same rule again is fine: `nsit add` notices and keeps one line.
+
+## Fields
+
+| Flag | What to put |
+|---|---|
+| `--text` | One short instruction, in the imperative: "Use pnpm, not npm." |
+| `--why` | The reason. Use theirs; if you infer it, say "(inferred)". A rule without a why gets broken. |
+| `--quote` | Their own words, short. |
+| `--paths` | Globs when it only concerns some files: `"src/api/**"`. Leave out for the whole project. |
+| `--when` | When it only applies to one kind of task: `"writing a database migration"`. |
+| `--until` | When it ends: `merged:<branch>`, `release:<version>`, `tag:<tag>`, `date:YYYY-MM-DD`, `gone:<path>`, `exists:<path>`, or plain text if none fits. |
+| `--topic` | A short key (`package-manager`, `date-library`): a later rule with the same topic and scope replaces this one. |
+| `--kind` | `user` (they said it, default), `failure` (learned from something that failed), `claude` (you proposed it and they agreed). |
+| `--block-bash` / `--block-path` | A regex of commands, or globs of files, that break the rule. The plugin blocks the action when the rule is broken again. Add `--instead` with what to do. Use `--block-now` if they said "never". |
+
+Never put a secret in a rule (keys, tokens, passwords, `.env` values). The plugin masks the ones it recognises, but don't rely on it.
+
+## Examples
+
+```bash
+nsit add --text "Use pnpm, not npm" --why "the lockfile is pnpm-lock.yaml; npm creates a second lockfile" \
+  --quote "we use pnpm here, not npm" --topic package-manager --block-bash "^\s*npm (i|install|ci|add)\b" --instead "pnpm install"
+
+nsit add --text "Don't change files in src/pages/checkout/" --why "the checkout redesign rewrites them; edits would conflict" \
+  --quote "leave checkout alone until the redesign is merged" --paths "src/pages/checkout/**" --until "merged:redesign"
+
+nsit add --kind failure --text "Run the tests with 'pnpm test:unit'; 'pnpm test' needs a running database" \
+  --why "'pnpm test' failed with ECONNREFUSED on port 5432" --when "running tests"
+
+nsit replace r4 --text "Use date-fns for dates, not dayjs" --why "we moved to date-fns in the 2.0 release"
+nsit retire r2 --reason "the freeze ended"
+```
+
+After keeping a rule, tell the person in one short line what you kept (or changed) and where.

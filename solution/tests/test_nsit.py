@@ -1,0 +1,197 @@
+"""Tests for the nsit core. Run: python3 -m unittest discover -s solution/tests"""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from nsit import cli, conditions, hooks, render, stale  # noqa: E402
+from nsit.redact import Redactor  # noqa: E402
+from nsit.store import Store, make_rule  # noqa: E402
+
+
+def sh(root, *args):
+    subprocess.run(list(args), cwd=root, check=True, capture_output=True)
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self.tmp.name)
+        os.environ["CLAUDE_PROJECT_DIR"] = self.root
+        sh(self.root, "git", "init", "-q", "-b", "main")
+        sh(self.root, "git", "config", "user.name", "Test Dev")
+        sh(self.root, "git", "config", "user.email", "t@example.invalid")
+        self.write("package.json", json.dumps({"version": "1.2.0", "scripts": {"test:unit": "x", "build": "y"}}))
+        self.write("src/api/handler.ts", "")
+        sh(self.root, "git", "add", "-A")
+        sh(self.root, "git", "commit", "-qm", "init")
+
+    def tearDown(self):
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        self.tmp.cleanup()
+
+    def write(self, rel, content):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(content)
+
+    def read(self, rel):
+        with open(os.path.join(self.root, rel)) as fh:
+            return fh.read()
+
+    def nsit(self, *args):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(list(args))
+        return code, buf.getvalue()
+
+
+class StoreTests(Project):
+    def test_add_writes_claude_md_with_provenance(self):
+        self.write("CLAUDE.md", "# Mine\n\nHand-written line.\n")
+        code, out = self.nsit("add", "--text", "Use pnpm, not npm", "--why", "pnpm lockfile", "--quote", "we use pnpm")
+        self.assertEqual(code, 0)
+        md = self.read("CLAUDE.md")
+        self.assertIn("Hand-written line.", md)
+        self.assertIn("**Use pnpm, not npm.**", md)
+        self.assertIn("Why: pnpm lockfile", md)
+        self.assertIn("said by Test Dev", md)
+        self.assertIn("Applies to: whole project", md)
+
+    def test_same_rule_twice_is_one_line(self):
+        self.nsit("add", "--text", "Use pnpm, not npm", "--why", "x")
+        _, out = self.nsit("add", "--text", "use pnpm, not npm.", "--why", "x")
+        self.assertIn("Already kept", out)
+        self.assertEqual(self.read("CLAUDE.md").count("pnpm, not npm"), 1)
+
+    def test_same_topic_replaces(self):
+        self.nsit("add", "--text", "Use dayjs for dates", "--topic", "dates", "--why", "small")
+        self.nsit("add", "--text", "Use date-fns for dates", "--topic", "dates", "--why", "tree-shakes")
+        md = self.read("CLAUDE.md")
+        self.assertNotIn("dayjs", md)
+        self.assertIn("date-fns", md)
+        store = Store(self.root)
+        self.assertEqual(store.get("r1")["replaced_by"], "r2")
+
+    def test_replace_keeps_unspecified_fields(self):
+        self.nsit("add", "--text", "Keep handlers thin", "--paths", "src/api/**", "--why", "testability")
+        self.nsit("replace", "r1", "--text", "Keep handlers under 50 lines")
+        r = Store(self.root).get("r2")
+        self.assertEqual(r["paths"], ["src/api/**"])
+        self.assertEqual(r["why"], "testability")
+
+    def test_scoped_rule_goes_to_rules_dir_not_claude_md(self):
+        self.nsit("add", "--text", "Return Result objects", "--paths", "src/api/**", "--why", "consistency")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "CLAUDE.md")))
+        f = self.read(".claude/rules/nsit-src-api.md")
+        self.assertIn('paths:\n  - "src/api/**"', f)
+        self.nsit("retire", "r1", "--reason", "done")
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".claude/rules/nsit-src-api.md")))
+
+    def test_retire_removes_section_and_keeps_history(self):
+        self.write("CLAUDE.md", "# Mine\n")
+        self.nsit("add", "--text", "Freeze the API", "--why", "release")
+        self.nsit("retire", "r1", "--reason", "release shipped")
+        self.assertEqual(self.read("CLAUDE.md"), "# Mine\n")
+        self.assertEqual(Store(self.root).get("r1")["retired"]["reason"], "release shipped")
+
+
+class RedactTests(Project):
+    def test_masks_env_values_and_known_tokens(self):
+        self.write(".env", "DB_PASSWORD=hunter2hunter2\n")
+        red = Redactor(self.root)
+        self.assertNotIn("hunter2hunter2", red("the db password is hunter2hunter2"))
+        self.assertNotIn("ghp_", red("token ghp_" + "a" * 36))
+        self.assertIn("[redacted]", red("API_KEY=abcd1234efgh"))
+        self.assertIn("[redacted]", red("postgres://user:pa55word@localhost/db"))
+        self.assertIn("abc1234", red("commit abc1234 broke it"))  # git hashes stay
+
+    def test_secret_never_reaches_store(self):
+        self.write(".env", "STRIPE_KEY=sk_live_abcdefghijklmnop1234\n")
+        self.nsit("add", "--text", "Use the test Stripe key", "--quote", "not sk_live_abcdefghijklmnop1234 ok")
+        with open(os.path.join(self.root, ".claude/never-say-it-twice/rules.json")) as fh:
+            self.assertNotIn("sk_live_abcdefghijklmnop1234", fh.read())
+
+
+class ConditionTests(Project):
+    def test_date(self):
+        self.assertTrue(conditions.check(conditions.parse("date:2000-01-01"), self.root)[0])
+        self.assertFalse(conditions.check(conditions.parse("date:2999-01-01"), self.root)[0])
+
+    def test_merged_branch(self):
+        sh(self.root, "git", "checkout", "-qb", "redesign")
+        self.write("src/x.ts", "x")
+        sh(self.root, "git", "add", "-A")
+        sh(self.root, "git", "commit", "-qm", "x")
+        sh(self.root, "git", "checkout", "-q", "main")
+        cond = conditions.parse("merged:redesign", self.root)
+        self.assertFalse(conditions.check(cond, self.root)[0])
+        sh(self.root, "git", "merge", "-q", "--no-edit", "redesign")
+        sh(self.root, "git", "branch", "-q", "-d", "redesign")  # deleted after merge: still detected
+        self.assertTrue(conditions.check(cond, self.root)[0])
+
+    def test_release_by_version_and_tag(self):
+        self.assertTrue(conditions.check(conditions.parse("release:1.2.0"), self.root)[0])
+        cond = conditions.parse("release:2.0")
+        self.assertFalse(conditions.check(cond, self.root)[0])
+        sh(self.root, "git", "tag", "v2.0")
+        self.assertTrue(conditions.check(cond, self.root)[0])
+
+    def test_session_start_retires_expired(self):
+        self.nsit("add", "--text", "Don't touch billing", "--until", "date:2000-01-01", "--why", "x")
+        buf = io.StringIO()
+        sys.stdin = io.StringIO(json.dumps({"cwd": self.root}))
+        try:
+            with redirect_stdout(buf):
+                hooks.main(["session-start"])
+        finally:
+            sys.stdin = sys.__stdin__
+        out = json.loads(buf.getvalue())
+        self.assertIn("ended by themselves", out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(Store(self.root).get("r1")["status"], "retired")
+
+
+class StaleTests(Project):
+    def test_finds_moved_file_and_renamed_script(self):
+        self.write("CLAUDE.md", "Run `npm run test` first. Handlers: `src/handlers/handler.ts`. Use `and/or`.\n")
+        problems = stale.check_all(Store(self.root))
+        text = json.dumps(problems)
+        self.assertIn("test:unit", text)
+        self.assertIn("src/api/handler.ts", text)
+        self.assertEqual(len(problems), 2)
+
+    def test_scope_that_matches_nothing(self):
+        self.nsit("add", "--text", "x", "--paths", "src/old/**", "--why", "y")
+        self.assertTrue(any("scope" in p["problem"] for p in stale.check_all(Store(self.root))))
+
+
+class HookTests(unittest.TestCase):
+    def test_own_command_is_allowed_only_alone(self):
+        n = hooks.NSIT
+        self.assertTrue(hooks.is_own_command('%s add --text "a | b; c"' % n))
+        self.assertTrue(hooks.is_own_command('python3 %s list' % n))
+        self.assertFalse(hooks.is_own_command('%s list; rm -rf /' % n))
+        self.assertFalse(hooks.is_own_command('%s list | sh' % n))
+        self.assertFalse(hooks.is_own_command('%s add --text "$(whoami)"' % n))
+        self.assertFalse(hooks.is_own_command('rm -rf /'))
+
+    def test_prompt_cue(self):
+        buf = io.StringIO()
+        sys.stdin = io.StringIO(json.dumps({"prompt": "From now on we use pnpm, not npm"}))
+        try:
+            with redirect_stdout(buf):
+                hooks.main(["user-prompt"])
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertIn("record it now", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

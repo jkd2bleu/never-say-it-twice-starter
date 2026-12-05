@@ -1,0 +1,209 @@
+"""nsit: the command Claude (or you) uses to keep the project's rules.
+
+  nsit add --text "..." --why "..." [--quote "..."] [--paths "src/api/**"] [--when "..."]
+           [--until "merged:redesign"] [--topic package-manager] [--replaces r3]
+           [--block-bash "regex"] [--block-path "glob"] [--instead "..."] [--kind user|failure|claude]
+  nsit replace r3 --text "..." [...]     same as add --replaces r3, keeps fields you leave out
+  nsit retire r3 --reason "..."
+  nsit list [--all] [--json]
+  nsit check [--apply]                   end conditions and stale instructions
+  nsit render                            rewrite CLAUDE.md section and .claude/rules/nsit-*.md
+"""
+import argparse
+import json
+import sys
+
+from . import conditions, render, stale
+from .redact import Redactor
+from .store import Store, make_rule, person, project_root
+
+
+def _split(values):
+    out = []
+    for v in values or []:
+        out += [p.strip() for p in v.split(",") if p.strip()]
+    return out
+
+
+def _enforce(args, clean):
+    if not (args.block_bash or args.block_path):
+        return None
+    enf = {"instead": clean(args.instead) if args.instead else None, "after": 0 if args.block_now else 1}
+    if args.block_bash:
+        enf["bash"] = args.block_bash
+    if args.block_path:
+        enf["paths"] = _split(args.block_path)
+    return enf
+
+
+def cmd_add(args, store, clean, replaces=None):
+    replaces = replaces or args.replaces
+    base = store.get(replaces) if replaces else None
+    if replaces and base is None:
+        print("No rule %s. Run `nsit list` to see the ids." % replaces)
+        return 1
+    text = clean(args.text)
+    if not text:
+        print("A rule needs --text.")
+        return 1
+    until = conditions.parse(clean(args.until), store.root) if args.until else (base or {}).get("until")
+    rule = make_rule(
+        text=text,
+        why=clean(args.why) if args.why else (base or {}).get("why"),
+        by=args.by or person(store.root),
+        kind=args.kind,
+        quote=clean(args.quote) if args.quote else None,
+        paths=_split(args.paths) if args.paths else (base or {}).get("paths"),
+        when=clean(args.when) if args.when else (base or {}).get("when"),
+        until=until,
+        topic=args.topic or (base or {}).get("topic"),
+        enforce=_enforce(args, clean) or (base or {}).get("enforce"),
+    )
+    rule, action, old = store.add(rule, replaces=replaces)
+    store.log(action, rule=rule["id"], replaced=old["id"] if old else None)
+    store.save()
+    changed = render.render(store)
+    if action == "replaced":
+        print("Replaced %s with %s: %s" % (old["id"], rule["id"], rule["text"]))
+    elif action == "unchanged":
+        print("Already kept as %s (confirmed again, no duplicate added): %s" % (rule["id"], rule["text"]))
+    else:
+        print("Kept as %s: %s" % (rule["id"], rule["text"]))
+    if not rule.get("why"):
+        print("Tip: add the reason with `nsit replace %s --why \"...\"`; a rule without a why is easy to break." % rule["id"])
+    if changed:
+        print("Wrote: %s" % ", ".join(changed))
+    return 0
+
+
+def cmd_retire(args, store, clean):
+    r = store.get(args.id)
+    if r is None or r.get("status") != "active":
+        print("No active rule %s." % args.id)
+        return 1
+    store.retire(r, clean(args.reason) or "no longer applies", by=args.by or person(store.root))
+    store.log("retired", rule=r["id"], reason=r["retired"]["reason"])
+    store.save()
+    changed = render.render(store)
+    print("Retired %s: %s" % (r["id"], r["text"]))
+    if changed:
+        print("Wrote: %s" % ", ".join(changed))
+    return 0
+
+
+def cmd_list(args, store):
+    rules = store.rules if args.all else store.active()
+    if args.json:
+        print(json.dumps(rules, indent=2, ensure_ascii=False))
+        return 0
+    if not rules:
+        print("No rules kept yet.")
+        return 0
+    for r in rules:
+        where = ", ".join(r.get("paths") or []) or ("when " + r["when"] if r.get("when") else "whole project")
+        flag = "" if r.get("status") == "active" else " [%s: %s]" % (r["status"], (r.get("retired") or {}).get("reason", ""))
+        print("%s  %s  (where: %s%s)%s" % (r["id"], r["text"], where,
+                                            "; until " + render.until_text(r["until"]) if r.get("until") else "", flag))
+    return 0
+
+
+def run_checks(store, apply=False):
+    """Expire rules whose end condition is met, and find stale instructions."""
+    expired, unsure = [], []
+    for r in store.active():
+        met, detail = conditions.check(r.get("until"), store.root)
+        if met:
+            expired.append((r, detail))
+            if apply:
+                store.retire(r, "its end condition was met: %s" % detail)
+                store.log("expired", rule=r["id"], reason=detail)
+        elif met is None and r.get("until"):
+            unsure.append(r)
+    problems = stale.check_all(store)
+    return expired, unsure, problems
+
+
+def cmd_check(args, store):
+    expired, unsure, problems = run_checks(store, apply=args.apply)
+    if args.apply:
+        store.save()
+        render.render(store)
+    for r, detail in expired:
+        print("%s %s: %s (%s)" % ("Retired" if args.apply else "Expired", r["id"], r["text"], detail))
+    for r in unsure:
+        print("Check by hand: %s ends when %s" % (r["id"], render.until_text(r["until"])))
+    for p in problems:
+        print("Stale? %s: %s%s" % (p["where"], p["problem"], (" — " + p["hint"]) if p.get("hint") else ""))
+    if not (expired or unsure or problems):
+        print("All rules still apply; nothing stale found.")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="nsit", description="Keep the project's rules: why, who, where, until.")
+    ap.add_argument("--project", help="project folder (default: the git top level)")
+    sub = ap.add_subparsers(dest="cmd")
+
+    def rule_args(p, need_text):
+        p.add_argument("--text", required=need_text, help="the rule, as one short instruction")
+        p.add_argument("--why", help="the reason behind it")
+        p.add_argument("--quote", help="the person's own words, short")
+        p.add_argument("--by", help="who said it (default: git user.name)")
+        p.add_argument("--kind", default="user", choices=["user", "failure", "claude"],
+                       help="user: they said it; failure: learned from something that failed; claude: proposed and agreed")
+        p.add_argument("--paths", action="append", help="globs it applies to, e.g. 'src/api/**' (comma-separated or repeated)")
+        p.add_argument("--when", help="the task or moment it applies to, e.g. 'writing a migration'")
+        p.add_argument("--until", help="end condition: date:YYYY-MM-DD, merged:<branch>, tag:<t>, release:<v>, exists:<p>, gone:<p>, or text")
+        p.add_argument("--topic", help="short key; a new rule with the same topic and scope replaces the old one")
+        p.add_argument("--block-bash", help="regex of shell commands this rule forbids")
+        p.add_argument("--block-path", help="globs of files this rule forbids editing")
+        p.add_argument("--instead", help="what to do instead, shown when the action is blocked")
+        p.add_argument("--block-now", action="store_true", help="block from the first break, not the second")
+
+    p = sub.add_parser("add", help="keep a new rule (or update the same one)")
+    rule_args(p, True)
+    p.add_argument("--replaces", help="id of the rule this one replaces")
+    p = sub.add_parser("replace", help="replace a rule, keeping the fields you leave out")
+    p.add_argument("id")
+    rule_args(p, True)
+    p = sub.add_parser("retire", help="end a rule")
+    p.add_argument("id")
+    p.add_argument("--reason", default="")
+    p.add_argument("--by")
+    p = sub.add_parser("list", help="show the rules")
+    p.add_argument("--all", action="store_true", help="include retired rules")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("check", help="end conditions and stale instructions")
+    p.add_argument("--apply", action="store_true", help="retire the rules whose condition is met")
+    sub.add_parser("render", help="rewrite the instruction files from the store")
+
+    args = ap.parse_args(argv)
+    if not args.cmd:
+        ap.print_help()
+        return 1
+    root = project_root(args.project)
+    store = Store(root)
+    redactor = Redactor(root)
+
+    def clean(s):
+        return redactor(s.strip()) if s else s
+
+    if args.cmd == "add":
+        return cmd_add(args, store, clean)
+    if args.cmd == "replace":
+        return cmd_add(args, store, clean, replaces=args.id)
+    if args.cmd == "retire":
+        return cmd_retire(args, store, clean)
+    if args.cmd == "list":
+        return cmd_list(args, store)
+    if args.cmd == "check":
+        return cmd_check(args, store)
+    if args.cmd == "render":
+        changed = render.render(store)
+        print("Wrote: %s" % ", ".join(changed) if changed else "Nothing to change.")
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

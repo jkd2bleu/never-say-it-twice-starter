@@ -1,0 +1,164 @@
+"""Write the active rules where Claude Code reads them.
+
+- Rules for the whole project go into a marked section of the project's CLAUDE.md.
+- Rules for some folders go into .claude/rules/nsit-<name>.md with a `paths:` list,
+  which Claude Code loads only when it works with matching files.
+Everything outside the marked section of CLAUDE.md is left as it is.
+"""
+import glob
+import os
+import re
+
+START = "<!-- never-say-it-twice:start -->"
+END = "<!-- never-say-it-twice:end -->"
+RULES_DIR = os.path.join(".claude", "rules")
+PREFIX = "nsit-"
+
+
+def until_text(until):
+    if not until:
+        return None
+    return until.get("text") or until.get("raw")
+
+
+def rule_block(r):
+    text = r["text"].strip()
+    lines = ["- **%s**" % (text if text[-1:] in ".!?" else text + ".")]
+    meta = []
+    if r.get("why"):
+        meta.append("Why: %s" % r["why"].rstrip("."))
+    src = r.get("source") or {}
+    who = src.get("by") or "the user"
+    kind = src.get("kind", "user")
+    origin = {"user": "said by %s" % who, "failure": "learned from a failure (%s session)" % who,
+              "claude": "agreed with %s" % who}.get(kind, "said by %s" % who)
+    s = "Source: %s, %s" % (origin, src.get("on", "?"))
+    if src.get("quote"):
+        s += ' ("%s")' % src["quote"].replace('"', "'")
+    meta.append(s)
+    if r.get("paths"):
+        meta.append("Applies to: %s" % ", ".join("`%s`" % p for p in r["paths"]))
+    elif r.get("when"):
+        meta.append("Applies: when %s" % r["when"])
+    else:
+        meta.append("Applies to: whole project")
+    if until_text(r.get("until")):
+        meta.append("Until: %s" % until_text(r["until"]))
+    if r.get("enforce"):
+        meta.append("Enforced by a hook")
+    meta.append("id %s" % r["id"])
+    lines.append("  " + " · ".join(meta) + ".")
+    return "\n".join(lines)
+
+
+def claude_md_section(rules):
+    body = [START, "## Project rules", "",
+            "_Kept by the never-say-it-twice plugin: each rule says why, who said it and where it applies. "
+            "Change them with the plugin's `nsit` command so outdated lines are replaced, not added to._", ""]
+    plain = [r for r in rules if not r.get("when")]
+    timed = [r for r in rules if r.get("when")]
+    for r in plain:
+        body.append(rule_block(r))
+    if timed:
+        if plain:
+            body.append("")
+        body.append("### At certain moments")
+        body.append("")
+        for r in timed:
+            body.append(rule_block(r))
+    body.append(END)
+    return "\n".join(body)
+
+
+def _write_if_changed(path, content):
+    old = None
+    if os.path.exists(path):
+        with open(path) as fh:
+            old = fh.read()
+    if old == content:
+        return False
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(content)
+    return True
+
+
+def render_claude_md(root, rules):
+    path = os.path.join(root, "CLAUDE.md")
+    text = ""
+    if os.path.exists(path):
+        with open(path) as fh:
+            text = fh.read()
+    pattern = re.compile(re.escape(START) + r".*?" + re.escape(END), re.S)
+    if rules:
+        section = claude_md_section(rules)
+        if pattern.search(text):
+            new = pattern.sub(lambda m: section, text, count=1)
+        else:
+            new = (text.rstrip("\n") + "\n\n" if text.strip() else "") + section + "\n"
+    else:
+        if not pattern.search(text):
+            return False
+        new = pattern.sub("", text, count=1)
+        new = re.sub(r"\n{3,}", "\n\n", new).rstrip("\n") + "\n"
+        if not new.strip():
+            os.remove(path)
+            return True
+    return _write_if_changed(path, new)
+
+
+def slug(paths):
+    first = paths[0]
+    s = re.sub(r"\*+", "", first)
+    s = re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-").lower()
+    s = s or "files"
+    if len(paths) > 1:
+        s += "-and-%d-more" % (len(paths) - 1)
+    return s[:60]
+
+
+def scoped_file(paths, rules):
+    head = ["---", "paths:"]
+    for p in paths:
+        head.append('  - "%s"' % p.replace('"', '\\"'))
+    head += ["---", "", "# Rules for %s" % ", ".join("`%s`" % p for p in paths), "",
+             "_Kept by the never-say-it-twice plugin. Claude Code loads this file only when working "
+             "with these files._", ""]
+    return "\n".join(head + [rule_block(r) for r in rules]) + "\n"
+
+
+def render_scoped(root, rules):
+    groups = {}
+    for r in rules:
+        key = tuple(r["paths"])
+        groups.setdefault(key, []).append(r)
+    wanted = {}
+    used = set()
+    for paths, rs in sorted(groups.items()):
+        name = slug(list(paths))
+        base, n = name, 2
+        while name in used:
+            name = "%s-%d" % (base, n)
+            n += 1
+        used.add(name)
+        wanted[os.path.join(root, RULES_DIR, PREFIX + name + ".md")] = scoped_file(list(paths), rs)
+    changed = []
+    for path in glob.glob(os.path.join(root, RULES_DIR, PREFIX + "*.md")):
+        if path not in wanted:
+            os.remove(path)
+            changed.append(path)
+    for path, content in wanted.items():
+        if _write_if_changed(path, content):
+            changed.append(path)
+    return changed
+
+
+def render(store):
+    """Regenerate every file from the store. Returns the files that changed (relative paths)."""
+    active = store.active()
+    root = store.root
+    changed = []
+    if render_claude_md(root, [r for r in active if not r.get("paths")]):
+        changed.append("CLAUDE.md")
+    changed += [os.path.relpath(p, root) for p in render_scoped(root, [r for r in active if r.get("paths")])]
+    return changed

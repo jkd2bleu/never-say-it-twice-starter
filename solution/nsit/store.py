@@ -1,0 +1,182 @@
+"""The rule store: one JSON file per project, the single source of truth.
+
+`.claude/never-say-it-twice/rules.json` holds every rule, active and retired, with
+where it came from. The Markdown that Claude reads (CLAUDE.md and .claude/rules/)
+is generated from it by render.py, so a rule is written once and replaced in place.
+"""
+import datetime
+import difflib
+import json
+import os
+import re
+import subprocess
+import tempfile
+
+STORE_DIR = os.path.join(".claude", "never-say-it-twice")
+STORE_FILE = os.path.join(STORE_DIR, "rules.json")
+SIMILAR = 0.86  # text similarity above which a new rule is treated as the same rule
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def today():
+    return datetime.date.today().isoformat()
+
+
+def git(root, *args):
+    try:
+        out = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout.strip()
+
+
+def project_root(start=None):
+    """The project the rules belong to: Claude's project dir, else the git top level, else cwd."""
+    env = os.environ.get("CLAUDE_PROJECT_DIR")
+    if env and os.path.isdir(env):
+        return os.path.realpath(env)
+    start = start or os.getcwd()
+    top = git(start, "rev-parse", "--show-toplevel")
+    return os.path.realpath(top or start)
+
+
+def person(root):
+    """Who said it: the git user name of the person working, else 'the user'."""
+    name = git(root, "config", "user.name")
+    return name or "the user"
+
+
+def normalize(text):
+    text = (text or "").lower()
+    text = re.sub(r"[`*_\"'.,;:!?()\[\]]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def similarity(a, b):
+    return difflib.SequenceMatcher(None, normalize(a), normalize(b)).ratio()
+
+
+class Store(object):
+    def __init__(self, root):
+        self.root = root
+        self.path = os.path.join(root, STORE_FILE)
+        self.data = {"version": 1, "next_id": 1, "rules": [], "events": []}
+        if os.path.exists(self.path):
+            with open(self.path) as fh:
+                loaded = json.load(fh)
+            self.data.update(loaded)
+            self.data.setdefault("events", [])
+
+    # ---------------------------------------------------------------- access
+    @property
+    def rules(self):
+        return self.data["rules"]
+
+    def active(self):
+        return [r for r in self.rules if r.get("status") == "active"]
+
+    def get(self, rule_id):
+        rule_id = rule_id.strip()
+        if not rule_id.startswith("r"):
+            rule_id = "r" + rule_id
+        for r in self.rules:
+            if r["id"] == rule_id:
+                return r
+        return None
+
+    # ---------------------------------------------------------------- changes
+    def _new_id(self):
+        n = self.data["next_id"]
+        self.data["next_id"] = n + 1
+        return "r%d" % n
+
+    def find_same(self, rule):
+        """An active rule this one updates: same topic and scope, or nearly the same words."""
+        for r in self.active():
+            if rule.get("topic") and r.get("topic") == rule.get("topic") and \
+                    sorted(r.get("paths") or []) == sorted(rule.get("paths") or []):
+                return r
+        best, best_score = None, 0.0
+        for r in self.active():
+            score = similarity(r["text"], rule["text"])
+            if score > best_score:
+                best, best_score = r, score
+        if best is not None and best_score >= SIMILAR:
+            return best
+        return None
+
+    def add(self, rule, replaces=None):
+        """Add a rule. Returns (rule, action, old) with action in added/updated/replaced/unchanged."""
+        old = self.get(replaces) if replaces else self.find_same(rule)
+        if old is not None and old.get("status") != "active":
+            old = None if not replaces else old
+        stamp = now_iso()
+        if old is not None:
+            if normalize(old["text"]) == normalize(rule["text"]) and not replaces:
+                # Same rule said again: keep one line, refresh what's new.
+                for key in ("why", "paths", "when", "until", "enforce", "topic"):
+                    if rule.get(key):
+                        old[key] = rule[key]
+                old.setdefault("confirmations", []).append({"by": rule["source"]["by"], "on": stamp[:10]})
+                old["updated"] = stamp
+                return old, "unchanged", None
+            for key in ("why", "paths", "when", "topic", "enforce"):
+                if not rule.get(key) and old.get(key):
+                    rule[key] = old[key]
+            old["status"] = "retired"
+            old["retired"] = {"on": stamp, "reason": "replaced by a newer rule", "by": rule["source"]["by"]}
+            rule["id"] = self._new_id()
+            old["replaced_by"] = rule["id"]
+            rule["replaces"] = old["id"]
+            rule["created"] = rule["updated"] = stamp
+            rule["status"] = "active"
+            self.rules.append(rule)
+            return rule, "replaced", old
+        rule["id"] = self._new_id()
+        rule["created"] = rule["updated"] = stamp
+        rule["status"] = "active"
+        self.rules.append(rule)
+        return rule, "added", None
+
+    def retire(self, rule, reason, by="never-say-it-twice"):
+        rule["status"] = "retired"
+        rule["retired"] = {"on": now_iso(), "reason": reason, "by": by}
+        rule["updated"] = rule["retired"]["on"]
+
+    def log(self, kind, **fields):
+        """Short history of what the plugin did (kept to the last 200 events)."""
+        ev = {"on": now_iso(), "kind": kind}
+        ev.update(fields)
+        self.data["events"] = (self.data["events"] + [ev])[-200:]
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path), prefix=".rules.")
+        with os.fdopen(fd, "w") as fh:
+            json.dump(self.data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        os.replace(tmp, self.path)
+
+
+def make_rule(text, why=None, by=None, kind="user", quote=None, paths=None, when=None,
+              until=None, topic=None, enforce=None, session=None):
+    rule = {
+        "text": text.strip(),
+        "why": (why or "").strip() or None,
+        "source": {"kind": kind, "by": by, "on": today()},
+        "paths": paths or [],
+        "when": (when or "").strip() or None,
+        "until": until,
+        "topic": (topic or "").strip().lower() or None,
+        "enforce": enforce,
+    }
+    if quote:
+        rule["source"]["quote"] = quote.strip()[:240]
+    if session:
+        rule["source"]["session"] = session
+    return rule
