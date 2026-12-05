@@ -111,8 +111,8 @@ def _about(failed, rule):
     """Does the failure concern this rule? The rule must name what the failed command aimed at (`dev` in `npm run dev`)."""
     from .hooks import _target
     target = _target(failed.get("command", "")).lower().strip("'\"")
-    if not target or target == "<code>":
-        return False
+    if not target or target == "<code>" or "/" in target or re.search(r"\.[a-z0-9]{1,5}$", target):
+        return False  # a file the command worked on is not what the project does (a script, target, module is)
     text = (rule["text"] + " " + (rule.get("why") or "")).lower()
     return re.search(r"(?<![a-z0-9_])%s(?![a-z0-9_])" % re.escape(target), text) is not None
 

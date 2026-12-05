@@ -345,6 +345,16 @@ class FailureTests(HookProject):
         self.assertEqual(store.get("r1")["source"]["failed"]["command"], "npm run dev")
         self.assertNotIn("failed", store.get("r2")["source"])
 
+    def test_tooling_error_on_a_file_is_not_a_lesson_source(self):
+        self.hook("post-failure", tool_name="Bash",
+                  tool_input={"command": 'sed -i "s/console\\.log(/debug(/" src/api/books.js && head -10 src/api/books.js'},
+                  error='Exit code 1 sed: 1: "src/api/books.js ": unterminated substitute pattern')
+        self.nsit("add", "--kind", "failure", "--text", "In src/ log with debug(), never console.log", "--why",
+                  "console.log was left in src/api/books.js", "--quote", "we log with debug()")
+        r = Store(self.root).get("r1")
+        self.assertNotIn("failed", r["source"])
+        self.assertEqual(r["source"]["kind"], "user")
+
     def test_lesson_from_a_wrong_request(self):
         self.hook("user-prompt", prompt="Start it with npm run dev")
         self.nsit("add", "--kind", "failure", "--text", "Start with npm run start; there is no dev script", "--why", "x")

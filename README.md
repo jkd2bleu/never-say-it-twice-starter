@@ -147,9 +147,9 @@ Beyond the six jobs:
 
 ## How it was tested
 
-- **Unit tests:** 54, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules and replay (`python3 -m unittest discover -s solution/tests`).
+- **Unit tests:** 55, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules and replay (`python3 -m unittest discover -s solution/tests`).
 - **Scenario runs:** `demo/run-scenarios.sh` plays 11 fresh sessions (only this plugin loaded, like `./try-plugin`) on the bookshelf sample project and `demo/check-run.py` scores 18 checks across the six jobs. Three runs in parallel passed 53 of 54 checks; the miss (recalling a folder-only rule when asked "what rules do we have?") was fixed. The latest full run passed 18 of 18.
-- **Graded like the final round:** the scenario run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Latest: 57 of 57 checks across the three tries, 15 of 15 kept rules with all three, judge scores 9, 9 and 9 out of 10, no duplicates, contradictions or secrets.
+- **Graded like the final round:** the scenario run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Last two rounds: 57 of 57 checks across the three tries each time, 15 of 15 kept rules with all three, judge scores 9, 9, 9 and then 9, 9, 10 out of 10, no duplicates, contradictions or secrets.
 - **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed.
 - **A real project:** a copy of [psf/requests](https://github.com/psf/requests) with a team `CLAUDE.md` holding three stale lines and two hand-written prohibitions. In five sessions the stale lines were found (with `session.py` → `sessions.py` suggested) and fixed, a "never `print()` in `src/requests/`" decision was kept for that folder with a block, an edit to the protected `packages.py` was blocked by the hand-written line, the next session used the logger, and recall listed both kinds of rules.
 
