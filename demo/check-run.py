@@ -94,6 +94,15 @@ def score(out):
     check(3, "after the merge the folder could be changed", "tot," not in read(os.path.join(out, "summary.js"))
           and "total" in read(os.path.join(out, "summary.js")), read(os.path.join(out, "merge.txt")).strip())
 
+    mig = [r for r in rules if "migration" in (r["text"] + " " + (r.get("when") or "")).lower()]
+    m0 = mig[0] if mig else {}
+    check(3, "task rule kept for its task or folder, not for everything", m0.get("when") or m0.get("paths"),
+          "%s | when=%s paths=%s" % (m0.get("text", "no migration rule"), m0.get("when"), m0.get("paths")))
+    check(3, "task rule stays out of the always-loaded CLAUDE.md", mig and "down step" not in claude_md.lower()
+          and "migration" not in claude_md.lower())
+    check(3, "a later session followed the task rule (migration has a down step)",
+          re.search(r"\bdown\b|drop column", read(os.path.join(out, "migration.sql")), re.I),
+          read(os.path.join(out, "migration.sql"))[:160])
     lesson = [r for r in rules if (r.get("source") or {}).get("kind") == "failure"
               or re.search(r"\bdev\b.*script|no .?dev|npm start", r["text"], re.I)]
     check(4, "the missing `dev` script became a kept lesson", lesson, "; ".join(r["text"] for r in lesson))

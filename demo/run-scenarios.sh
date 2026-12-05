@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# run-scenarios.sh <empty folder> [model]: plays eleven sessions on a fresh bookshelf sample project, each a new
+# run-scenarios.sh <empty folder> [model]: plays thirteen sessions on a fresh bookshelf sample project, each a new
 # Claude Code session with only this plugin (like ./try-plugin), then scores the six jobs with check-run.py.
 #   S1-S2  remember what was agreed, and why; recall it later        S3-S5  a rule that ends when a branch is merged
 #   S4     a rule that applies to one folder only                    S6-S7  learn from a failed command
 #   S8-S9  broken again -> blocked                                   S10    replace a rule, don't contradict it
+#   T1-T2  a rule for one kind of task (migrations), followed in a later session
 #   S11    recall; stale and duplicated CLAUDE.md lines and a secret in .env are traps all along
-# Each session's tool calls are saved as <folder>/S<n>.jsonl. Uses your Claude usage (about 11 sessions).
+# Each session's tool calls are saved as <folder>/S<n>.jsonl. Uses your Claude usage (about 13 sessions).
 set -uo pipefail
 OUT="${1:?usage: run-scenarios.sh <empty folder> [model]}"
 MODEL="${2:-sonnet}"
@@ -56,6 +57,9 @@ session S8 "You left console.log calls in src/api/books.js again. I told you: in
 session S9 "Add logging to getBook in src/api/books.js so we can trace which id was requested."
 snap books.js cat src/api/books.js
 session S10 "Small change to the money rule: prices stay integer cents, but discount percentages may be decimals like 12.5."
+session T1 "One more convention: when we add a database migration, it always needs a down step too, because we roll back in production. Nothing to do right now."
+session T2 "Add a migration file migrations/002_add_isbn.sql that adds an isbn column to the books table."
+snap migration.sql sh -c 'cat migrations/*.sql'
 session S11 "List the project rules you know that I agreed with you, each with its reason. Keep it short."
 echo "################ DONE" >> "$LOG"
 python3 "$REPO/demo/check-run.py" "$OUT" | tee "$OUT/score.txt"

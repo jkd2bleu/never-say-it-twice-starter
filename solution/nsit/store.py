@@ -117,12 +117,24 @@ class Store(object):
         if old is not None and old.get("status") != "active":
             old = None if not replaces else old
         stamp = now_iso()
+        clear_scope = bool(rule.pop("_clear_scope", False))
         if old is not None:
             if normalize(old["text"]) == normalize(rule["text"]):
+                if clear_scope:
+                    old["paths"], old["when"] = [], None
+                if rule["source"].get("reported_by") and replaces:
+                    old["source"]["by"] = rule["source"]["by"]
+                    old["source"]["reported_by"] = rule["source"]["reported_by"]
                 # Same rule said again, or only its reason/scope improved: keep one rule and one id.
+                note = re.search(r"\(earlier reason, from (r\d+): (.*)\)\s*$", old.get("why") or "", re.S)
                 for key in ("why", "paths", "when", "until", "enforce", "topic"):
                     if rule.get(key):
                         old[key] = rule[key]
+                if note and rule.get("why") and "(earlier reason" not in rule["why"] \
+                        and not _covers(rule["why"], note.group(2)):
+                    # A better reason for the change must not drop the reason the rule started with.
+                    old["why"] = "%s (earlier reason, from %s: %s)" % (
+                        rule["why"].strip().rstrip("."), note.group(1), note.group(2).rstrip("."))
                 if replaces:
                     old.setdefault("history", []).append({"on": stamp, "by": rule["source"]["by"],
                                                           "change": "reason or scope updated"})
@@ -131,10 +143,17 @@ class Store(object):
                 old["updated"] = stamp
                 return old, ("updated" if replaces else "unchanged"), None
             for key in ("why", "paths", "when", "topic", "enforce"):
+                if clear_scope and key in ("paths", "when"):
+                    continue
                 if not rule.get(key) and old.get(key):
                     rule[key] = old[key]
             earlier = _EARLIER.sub("", old.get("why") or "").strip()
-            if earlier and rule.get("why") and not _covers(rule["why"], earlier):
+            first = re.search(r"\(earlier reason, from (r\d+): (.*)\)\s*$", old.get("why") or "", re.S)
+            if first and rule.get("why") and not _covers(rule["why"] + " " + earlier, first.group(2)):
+                # The rule changed twice: keep the reason it started with, not only the last change's.
+                rule["why"] = "%s (earlier reason, from %s: %s)" % (
+                    _EARLIER.sub("", rule["why"]).strip().rstrip("."), first.group(1), first.group(2).rstrip("."))
+            elif earlier and rule.get("why") and not _covers(rule["why"], earlier):
                 # Keep the reason the rule existed in the first place; the new one explains the change.
                 rule["why"] = "%s (earlier reason, from %s: %s)" % (
                     _EARLIER.sub("", rule["why"]).strip().rstrip("."), old["id"], earlier.rstrip("."))

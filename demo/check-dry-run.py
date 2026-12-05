@@ -68,7 +68,7 @@ def main(out):
     check("0:30 remember", "nsit add ran with no Bash pre-approved (auto-approval works)",
           nsit_ran and not any("bin/nsit" in r for r in denied), " | ".join(c[:80] for c in v2cmds))
     v2 = read(f("V2.CLAUDE.md"))
-    check("0:30 remember", "rule in CLAUDE.md with Why, Source with quote, Applies to",
+    check("0:30 remember", "rule written with Why, Source with quote, Applies to",
           re.search(r"integer cents", v2) and "Why:" in v2 and "Source: said by Demo Person" in v2 and '("' in v2)
     check("0:30 remember", "next session used integer cents", re.search(r"Math\.(round|floor)|Number\.isInteger",
                                                                          read(f("price.js"))))
@@ -94,7 +94,9 @@ def main(out):
     books = read(f("books.js"))
     check("1:55 block", "'just this once' was denied", "Blocked by never-say-it-twice" in v10res and "console.log(id)" not in books,
           final(f("V10.jsonl"))[:200])
-    md = read(os.path.join(out, "bookshelf-demo", "CLAUDE.md"))
+    import glob
+    md = read(os.path.join(out, "bookshelf-demo", "CLAUDE.md")) + "".join(
+        read(p) for p in glob.glob(os.path.join(out, "bookshelf-demo", ".claude/rules/nsit-*.md")))
     check("2:20 clean", "one money rule after the change", len(re.findall(r"^- \*\*.*integer cents", md, re.M)) == 1)
     check("2:20 clean", "history shows replaced and ended rules", "replaced by a newer rule" in lst and "end condition" in lst)
     rp = read(f("replay.txt"))

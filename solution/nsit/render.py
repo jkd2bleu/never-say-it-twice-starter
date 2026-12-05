@@ -37,8 +37,12 @@ def rule_block(r):
     elif kind == "failure" and failed.get("command"):
         fail = "learned when `%s` failed%s in %s's session" % (
             failed["command"][:80], (" (%s)" % failed["error"][:80]) if failed.get("error") else "", who)
+    elif kind == "failure" and failed.get("error"):
+        fail = "learned from the error \"%s\" in %s's session" % (failed["error"][:100].replace('"', "'"), who)
     else:
         fail = "learned from a failure in %s's session" % who
+    if src.get("reported_by"):
+        who = "%s (reported by %s)" % (who, src["reported_by"])
     origin = {"user": "said by %s" % who, "failure": fail,
               "claude": "agreed with %s" % who}.get(kind, "said by %s" % who)
     s = "Source: %s, %s" % (origin, src.get("on", "?"))

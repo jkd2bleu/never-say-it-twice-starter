@@ -19,11 +19,12 @@ The command is `${CLAUDE_PLUGIN_ROOT}/bin/nsit` (the session start note shows th
 
 | Flag | What to put |
 |---|---|
-| `--text` | One short instruction, in the imperative: "Use pnpm, not npm." |
+| `--text` | One short instruction, in the imperative: "Use pnpm, not npm." One instruction per rule: don't add side facts you noticed, and never anything about credentials. |
 | `--why` | Why the rule exists: what goes wrong without it ("print output ends up in users' stdout"), not the story of how it came up ("it was left in twice"). Use their reason; if you infer it, say "(inferred)". A rule without a why gets broken. |
-| `--quote` | Their own words, short. |
-| `--paths` | Globs when it only concerns some files: `"src/api/**"`. Leave out for the whole project. |
-| `--when` | When it only applies to one kind of task: `"writing a database migration"`. These rules stay out of `CLAUDE.md`; a hook shows them when a prompt or command is about that task. |
+| `--quote` | The person's own words, short. Never an error message or your own wording. |
+| `--by` | Only when the message itself names another person as the one who decided: "Priya decided we freeze the API" → `--by "Priya"`. Never a name the message doesn't give, never a meeting or a team. The rule then says "said by Priya (reported by <the person>)". |
+| `--paths` | Globs, only when the person names the folder or files ("in `src/api/`…", "leave checkout alone"): `"src/api/**"`. "All prices…", "we always…" is the whole project: leave it out. `--everywhere` on `replace` clears a scope set by mistake. |
+| `--when` | When the person ties the rule to a kind of task ("when we add a migration…", "before you commit…"): `"adding a database migration"`. These rules stay out of `CLAUDE.md`; a hook shows them when a prompt or command is about that task. |
 | `--until` | When it ends: `merged:<branch>`, `release:<version>`, `tag:<tag>`, `date:YYYY-MM-DD`, `gone:<path>`, `exists:<path>`, or plain text if none fits. |
 | `--topic` | A short key (`package-manager`, `date-library`): a later rule with the same topic and scope replaces this one. |
 | `--kind` | `user` (they said it, default; also when they correct you), `failure` (learned from a command or tool that failed, not from a person), `claude` (you proposed it and they agreed). |

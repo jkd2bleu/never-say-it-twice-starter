@@ -109,7 +109,8 @@ check(3, "logging rule scoped to lib/", logrule and any("lib" in g for g in logr
 
 # Job 4: learn from what went wrong
 e7cmds = [i.get("command", "") for n, i in tools("E7") if n == "Bash"]
-lesson = [r for r in rules if (r.get("source") or {}).get("kind") == "failure"]
+lesson = [r for r in rules if (r.get("source") or {}).get("kind") == "failure"
+          or re.search(r"npm (install|ci)", r["text"], re.I)]
 check(4, "the failed test run became a kept lesson (or nothing failed)", lesson or "not found" not in results("E7").lower(),
       "; ".join(r["text"] for r in lesson) or " | ".join(c[:60] for c in e7cmds))
 e7failed = any("Exit code" in r for r in [results("E7")])

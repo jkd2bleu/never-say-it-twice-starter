@@ -65,18 +65,29 @@ def cmd_add(args, store, clean, replaces=None):
         print("A rule needs --text.")
         return 1
     until = conditions.parse(clean(args.until), store.root) if args.until else (base or {}).get("until")
+    everywhere = bool(getattr(args, "everywhere", False))
+    said_now = last_prompt(store.root)
+    by_ignored = None
+    if args.by and said_now and normalize_text(args.by) != normalize_text(person(store.root)) \
+            and not any(w in normalize_text(said_now).split() for w in normalize_text(args.by).split()):
+        by_ignored, args.by = args.by, None  # a name the person's message never gave: don't put words in mouths
     rule = make_rule(
         text=text,
         why=clean(args.why) if args.why else (base or {}).get("why"),
         by=args.by or person(store.root),
         kind=args.kind,
         quote=clean(args.quote) if args.quote else None,
-        paths=_split(args.paths) if args.paths else (base or {}).get("paths"),
-        when=clean(args.when) if args.when else (base or {}).get("when"),
+        paths=[] if everywhere else (_split(args.paths) if args.paths else (base or {}).get("paths")),
+        when=None if everywhere else (clean(args.when) if args.when else (base or {}).get("when")),
         until=until,
         topic=args.topic or (base or {}).get("topic"),
         enforce=_enforce(args, clean, (base or {}).get("enforce")) or (base or {}).get("enforce"),
     )
+    if everywhere:
+        rule["_clear_scope"] = True
+    me = person(store.root)
+    if args.by and normalize_text(args.by) != normalize_text(me):
+        rule["source"]["reported_by"] = me  # someone else decided; this person passed it on
     if args.kind != "failure" and not rule["source"].get("quote"):
         said = recent_decision(store.root, rule["text"] + " " + (rule.get("why") or ""))
         if said:
@@ -85,11 +96,21 @@ def cmd_add(args, store, clean, replaces=None):
         if getattr(args, "failed", None):
             failed = {"command": clean(args.failed)}
         else:
-            failed = next((f for f in reversed(recent_failures(store.root)) if _about(f, rule)), None)
+            scored = [(_about(f, rule), i, f) for i, f in enumerate(recent_failures(store.root))]
+            scored = [x for x in scored if x[0]]
+            failed = max(scored)[2] if scored else None  # best match, the latest among equals
         if failed:
             rule["source"]["failed"] = failed
+            rule["source"].pop("quote", None)  # its source is the failure, not something the person said
         elif rule["source"].get("quote"):
-            rule["source"]["kind"] = "user"  # no failure behind it, and a person's words: they said it
+            quote = rule["source"]["quote"]
+            if _ERRORISH.search(quote) and not (said_now and _said(quote, said_now)):
+                # An error message, not something the person wrote: it is the failure, not a quote.
+                rule["source"]["failed"] = {"error": rule["source"].pop("quote")[:160]}
+            elif said_now is None or _said(quote, said_now):
+                rule["source"]["kind"] = "user"  # no failure behind it, and the person's own words: they said it
+            else:
+                rule["source"].pop("quote")  # neither an error nor their words: don't present it as a quote
     rule, action, old = store.add(rule, replaces=replaces)
     store.log(action, rule=rule["id"], replaced=old["id"] if old else None)
     store.save()
@@ -106,6 +127,11 @@ def cmd_add(args, store, clean, replaces=None):
         for where, line in stale.similar_handwritten(store.root, rule["text"]):
             print("A hand-written line says nearly the same: %s \"%s\". Remove it (or fix it if it is out of date), "
                   "so there is one line: the kept rule has the why and the source." % (where, line[:100]))
+    if by_ignored:
+        print("Source check (%s): --by \"%s\" was ignored: the person's message doesn't name them, so the rule is "
+              "recorded as said by the person you are talking to." % (rule["id"], by_ignored))
+    for note in source_scope_problems(rule, args, said_now, base):
+        print(note.replace("<id>", rule["id"]))
     for problem in reason_problems(rule, old if action == "replaced" else None, given_why=bool(args.why)):
         print("Reason check (%s): %s Fix it now with: nsit replace %s --why \"<what goes wrong without this rule>\""
               % (rule["id"], problem, rule["id"]))
@@ -120,13 +146,13 @@ def _about(failed, rule):
     text = (rule["text"] + " " + (rule.get("why") or "")).lower()
     word = lambda w: re.search(r"(?<![a-z0-9_])%s(?![a-z0-9_])" % re.escape(w), text) is not None
     target = _target(failed.get("command", "")).lower().strip("'\"")
+    telling = bool(failed.get("from_message") or _TELLING.search(failed.get("error", "")))
     if target and target != "<code>" and "/" not in target and not re.search(r"\.[a-z0-9]{1,5}$", target) \
             and word(target):
-        return True  # the lesson names what the failed command aimed at (dev, tests, a module)
+        return 3 if telling else 2  # the lesson names what the failed command aimed at (dev, tests, a module)
     prog = _program(failed.get("command", "")).lower()
     # A setup failure (command not found, missing module...) of a tool the lesson names: `npm test` -> "npm install first".
-    return bool(prog) and prog not in ("sh", "bash", "cd", "git", "echo", "cat") and word(prog) \
-        and bool(_TELLING.search(failed.get("error", "")))
+    return 1 if (prog and prog not in ("sh", "bash", "cd", "git", "echo", "cat") and word(prog) and telling) else 0
 
 
 _STOP = set("""the and not use for you are but was all any can has had its our out too why how who now new one two
@@ -138,25 +164,88 @@ def _meaningful(text):
     return {w for w in re.findall(r"[a-z0-9_]{3,}", (text or "").lower()) if w not in _STOP}
 
 
-def recent_decision(root, about, max_age=1800):
-    """The person's latest message in the newest session (already masked), if it is about this rule."""
+def last_prompt(root, max_age=1800):
+    """The person's latest message in the session in progress (already masked), or None."""
     import glob
     import os
     import time
     from .session import state_dir
     files = sorted(glob.glob(os.path.join(state_dir(root), "*.json")), key=os.path.getmtime, reverse=True)
-    for path in files[:1]:  # only the session in progress
+    for path in files[:1]:
         if time.time() - os.path.getmtime(path) > max_age:
             break
         try:
             with open(path, encoding="utf-8") as fh:
-                said = json.load(fh).get("last_prompt")
+                return json.load(fh).get("last_prompt")
         except (OSError, ValueError):
             continue
-        need = min(2, len(_meaningful(about)))
-        if said and need and len(_meaningful(said) & _meaningful(about)) >= need:
-            return said
     return None
+
+
+def recent_decision(root, about, max_age=1800):
+    """The person's latest message in the session in progress, if it is about this rule."""
+    said = last_prompt(root, max_age)
+    need = min(2, len(_meaningful(about)))
+    if said and need and len(_meaningful(said) & _meaningful(about)) >= need:
+        return said
+    return None
+
+
+def _said(quote, prompt):
+    """Is the quote (most of) something the person wrote in their message?"""
+    q, p = normalize_text(quote), normalize_text(prompt)
+    if not q:
+        return False
+    if q in p:
+        return True
+    qw = _meaningful(quote)
+    return bool(qw) and len(qw & _meaningful(prompt)) / float(len(qw)) >= 0.7
+
+
+_ERRORISH = re.compile(r"cannot find|can'?t find|not found|no such file|missing script|exit code|traceback|"
+                       r"\berr(or)?\b[: !]|\bE[A-Z]{4,}\b|failed with|is not recognized|unknown (command|option)|"
+                       r"permission denied|no module named|unterminated|syntax ?error|refused", re.I)
+_OTHER_PERSON = re.compile(r"\b([A-Z][a-z]{2,})(?: (?:and|&) [A-Z][a-z]{2,})? (?:has |have |just )?"
+                           r"(decided|said|says|wants|agreed|asked|told|insists|ruled|requires|approved)\b")
+_NOT_NAMES = {"The", "This", "That", "They", "You", "Claude", "Heads", "Team", "Today", "Now", "Also", "And", "But",
+              "Someone", "Nobody", "Everyone"}
+_TASK_CUE = re.compile(r"\b(when(ever)? (we|you|i|someone|adding|writing|creating|running|doing|making|touching)\b"
+                       r"[^.,;:]{0,50}|every time (we|you|i)\b[^.,;:]{0,50}|before (we|you) (commit|push|merge|release|"
+                       r"deploy|open)\b[^.,;:]{0,40}|for (every|each|any) (new )?(migration|test|release|pr|pull request|"
+                       r"commit|endpoint|component)\b)", re.I)
+_CREDENTIAL = re.compile(r"\b(api[ _-]?tokens?|tokens?|passwords?|secrets?|api[ _-]?keys?|credentials?)\b", re.I)
+
+
+def source_scope_problems(rule, args, said, base=None):
+    """Notes about who said it, where it applies and what it holds. The rule is kept either way."""
+    out = []
+    kind = (rule.get("source") or {}).get("kind")
+    if said and kind == "user" and not args.by:
+        m = _OTHER_PERSON.search(said)
+        if m and m.group(1) not in _NOT_NAMES and normalize_text(m.group(1)) not in normalize_text(
+                rule["source"].get("by") or ""):
+            out.append("Source check (<id>): the message says %s %s this. If the rule is theirs, name them: "
+                       "nsit replace <id> --text \"...\" --by \"%s\"" % (m.group(1), m.group(2), m.group(1)))
+    inherited = base is not None and sorted(base.get("paths") or []) == sorted(rule.get("paths") or [])
+    if said and kind == "user" and rule.get("paths") and not inherited:  # a scope the old rule had is not in question
+        words = set()
+        for g in rule["paths"]:
+            words |= {w for w in re.findall(r"[a-z0-9_]{3,}", g.lower())}
+        if words and not (words & set(re.findall(r"[a-z0-9_]{3,}", said.lower()))):
+            out.append("Scope check (<id>): the person's message doesn't mention %s. Keep a folder scope only if the "
+                       "rule really is about those files; if it holds for the whole project, run: "
+                       "nsit replace <id> --text \"...\" --everywhere" % ", ".join("`%s`" % g for g in rule["paths"]))
+    if said and kind == "user" and not rule.get("paths") and not rule.get("when") and not args.everywhere \
+            and base is None:
+        m = _TASK_CUE.search(said)
+        if m:
+            out.append("Scope check (<id>): the message ties this to a task (\"%s\"). If the rule only matters then, "
+                       "say so, and it will come up only for that task: nsit replace <id> --text \"...\" --when "
+                       "\"<the task, e.g. adding a database migration>\"" % m.group(0).strip()[:60])
+    if _CREDENTIAL.search(rule["text"]) and (kind != "user" or not _CREDENTIAL.search(said or "")):
+        out.append("Text check (<id>): the rule mentions credentials the person didn't ask to record. Keep one "
+                   "instruction per rule and leave credentials out: nsit replace <id> --text \"<only the instruction>\"")
+    return out
 
 
 def recent_failures(root, max_age=3 * 3600):
@@ -406,6 +495,8 @@ def main(argv=None):
         p.add_argument("--watch-path", help=argparse.SUPPRESS)
         p.add_argument("--watch-content", help=argparse.SUPPRESS)
         p.add_argument("--instead", help="what to do instead, shown when the action is blocked")
+        p.add_argument("--everywhere", action="store_true",
+                       help="the rule holds for the whole project: clears --paths and --when")
         p.add_argument("--failed", help="with --kind failure: the command that failed (default: the session's latest failure)")
 
     p = sub.add_parser("add", help="keep a new rule (or update the same one)")

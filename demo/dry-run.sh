@@ -22,7 +22,7 @@ step() {  # step <name> new|continue <prompt> [tools]
     claude -p "$3" ${cont[@]+"${cont[@]}"} --output-format stream-json --verbose --setting-sources project,local \
     --plugin-dir "$REPO/solution" --model sonnet --permission-mode acceptEdits ${tools[@]+"${tools[@]}"} \
     < /dev/null > "$OUT/$1.jsonl" 2>&1
-  cp CLAUDE.md "$OUT/$1.CLAUDE.md"
+  cat CLAUDE.md .claude/rules/nsit-*.md > "$OUT/$1.CLAUDE.md" 2>/dev/null  # every file the rules are written to
 }
 
 step V1 new "Add a getBookByTitle(title) function to src/api/books.js."

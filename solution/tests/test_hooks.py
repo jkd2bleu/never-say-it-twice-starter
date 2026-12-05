@@ -309,6 +309,75 @@ class PromptScriptTests(HookProject):
         self.assertNotIn("`sure`", out)
 
 
+class SourceScopeTests(HookProject):
+    def test_someone_elses_decision_is_attributed(self):
+        self.hook("user-prompt", prompt="Priya decided we freeze the public API until 2.0, because partners pin it")
+        _, out = self.nsit("add", "--text", "Don't change the public API", "--why", "partners pin it")
+        self.assertIn("Source check (r1)", out)
+        self.nsit("replace", "r1", "--text", "Don't change the public API", "--by", "Priya")
+        self.assertIn("said by Priya (reported by Test Dev)", self.read("CLAUDE.md"))
+        self.assertEqual(len(Store(self.root).active()), 1)
+
+    def test_scope_the_person_never_named_is_questioned_and_can_be_cleared(self):
+        self.hook("user-prompt", prompt="We store all prices as integer cents, never floats, because of rounding bugs")
+        _, out = self.nsit("add", "--text", "Store prices as integer cents", "--why", "rounding bugs",
+                           "--paths", "src/**")
+        self.assertIn("Scope check (r1)", out)
+        self.nsit("replace", "r1", "--text", "Store prices as integer cents", "--everywhere")
+        self.assertEqual(Store(self.root).get("r1")["paths"], [])
+        self.assertIn("Store prices as integer cents", self.read("CLAUDE.md"))
+        self.hook("user-prompt", prompt="In src/api/ handlers must return null, never undefined, the frontend checks null")
+        _, out = self.nsit("add", "--text", "Handlers return null, never undefined", "--why", "frontend checks null",
+                           "--paths", "src/api/**")
+        self.assertNotIn("Scope check", out)
+
+    def test_a_name_the_message_never_gave_is_ignored(self):
+        self.hook("user-prompt", prompt="A decision from today's review: we store prices as integer cents")
+        _, out = self.nsit("add", "--text", "Store prices as integer cents", "--why", "rounding", "--by", "Klaus")
+        self.assertIn("was ignored", out)
+        src = Store(self.root).get("r1")["source"]
+        self.assertEqual(src["by"], "Test Dev")
+        self.assertNotIn("reported_by", src)
+
+    def test_task_rule_without_a_task_is_questioned(self):
+        self.hook("user-prompt", prompt="One more convention: when we add a database migration, it always needs a "
+                                        "down step too, because we roll back in production.")
+        _, out = self.nsit("add", "--text", "Every migration needs a down step", "--why", "we roll back in production")
+        self.assertIn("ties this to a task", out)
+        _, out = self.nsit("replace", "r1", "--text", "Every migration needs a down step", "--when",
+                           "adding a database migration")
+        self.assertIn("Updated r1 in place", out)
+        self.assertNotIn("down step", self.read("CLAUDE.md") if os.path.exists(os.path.join(self.root, "CLAUDE.md")) else "")
+        self.assertIn("down step", self.read(".claude/never-say-it-twice/moments.md"))
+
+    def test_lesson_prefers_the_telling_failure_and_drops_the_request_as_quote(self):
+        self.hook("user-prompt", prompt="Start the dev server with npm run dev")
+        self.hook("post-failure", tool_name="Bash", tool_input={"command": "npm run start & sleep 1; curl -s localhost:3000; lsof -ti:3000"},
+                  error="Exit code 1 HTTP/1.1 200 OK")
+        self.hook("post-failure", tool_name="Bash", tool_input={"command": "(npm run start > /tmp/x &); pkill -f server.js"},
+                  error="Exit code 1")
+        self.nsit("add", "--kind", "failure", "--text", "Start the server with npm run start; there is no dev script",
+                  "--why", "npm run dev fails", "--quote", "Start the dev server with npm run dev")
+        src = Store(self.root).get("r1")["source"]
+        self.assertEqual(src["failed"]["command"], "npm run dev")
+        self.assertNotIn("quote", src)
+
+    def test_scope_inherited_from_the_replaced_rule_is_not_questioned(self):
+        self.hook("user-prompt", prompt="In lib/ we never add runtime dependencies without an RFC, supply-chain risk")
+        self.nsit("add", "--text", "No runtime deps in lib/ without an RFC", "--why", "supply-chain risk",
+                  "--paths", "lib/**")
+        self.hook("user-prompt", prompt="Change to the dependency rule: small dev-only dependencies are fine")
+        _, out = self.nsit("replace", "r1", "--text", "Runtime deps need an RFC; dev-only ones don't",
+                           "--why", "dev tools never ship")
+        self.assertNotIn("Scope check", out)
+
+    def test_credentials_in_a_rule_are_questioned(self):
+        self.hook("user-prompt", prompt="Start the dev server with npm run dev. If it needs the API token, see .env")
+        _, out = self.nsit("add", "--kind", "failure", "--text",
+                           "Start the server with npm start; GET /books needs no API token", "--why", "no dev script")
+        self.assertIn("Text check (r1)", out)
+
+
 class MissedDecisionTests(HookProject):
     def test_stop_asks_once_when_a_rule_was_said_but_not_kept(self):
         self.hook("user-prompt", prompt="From now on we use pnpm. Also fix the header layout.")
@@ -432,6 +501,17 @@ class FailureTests(HookProject):
         r = Store(self.root).get("r1")
         self.assertNotIn("failed", r["source"])
         self.assertEqual(r["source"]["kind"], "user")
+
+    def test_error_message_as_quote_stays_a_failure_source(self):
+        # Seen on express: the lesson was relabelled "said by" the person, with the error as their words.
+        self.hook("user-prompt", prompt="Add a small helper isAbsoluteUrl(str) to lib/utils.js")
+        self.nsit("add", "--kind", "failure", "--text", "Run npm install before requiring lib/ modules",
+                  "--why", "node_modules is absent in a fresh checkout", "--quote", "Cannot find module 'content-type'")
+        src = Store(self.root).get("r1")["source"]
+        self.assertEqual(src["kind"], "failure")
+        self.assertNotIn("quote", src)
+        self.assertIn("Cannot find module", src["failed"]["error"])
+        self.assertIn("learned from the error", self.read("CLAUDE.md"))
 
     def test_lesson_from_a_wrong_request(self):
         self.hook("user-prompt", prompt="Start it with npm run dev")

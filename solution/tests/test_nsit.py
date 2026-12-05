@@ -131,6 +131,25 @@ class StoreTests(Project):
         self.assertNotIn("earlier reason", store.get("r2")["why"])  # the new reason already covers it
         self.assertEqual(self.read("CLAUDE.md").count("earlier reason"), 0)
 
+    def test_original_reason_survives_two_changes(self):
+        self.nsit("add", "--text", "No new runtime deps without an RFC", "--why",
+                  "every dependency is a supply-chain risk for millions of apps", "--topic", "deps")
+        self.nsit("replace", "r1", "--text", "Runtime deps need an RFC; dev-only ones don't", "--why",
+                  "dev tools never ship to users")
+        self.nsit("replace", "r2", "--text", "Runtime deps need an approved RFC; small dev-only ones don't", "--why",
+                  "waiting on an RFC for a linter slows everyone down")
+        self.assertIn("supply-chain", Store(self.root).get("r3")["why"])
+
+    def test_fixing_the_reason_in_place_keeps_the_original_reason(self):
+        self.nsit("add", "--text", "No new runtime deps without an RFC", "--why",
+                  "every dependency is a supply-chain risk for millions of apps", "--topic", "deps")
+        self.nsit("replace", "r1", "--text", "Runtime deps need an RFC; dev-only ones don't", "--why", "dev tools never ship")
+        self.nsit("replace", "r2", "--text", "Runtime deps need an RFC; dev-only ones don't", "--why",
+                  "an RFC for each linter would be needless overhead (inferred)")
+        why = Store(self.root).get("r2")["why"]
+        self.assertIn("needless overhead", why)
+        self.assertIn("supply-chain", why)
+
     def test_replace_keeps_unspecified_fields(self):
         self.nsit("add", "--text", "Keep handlers thin", "--paths", "src/api/**", "--why", "testability")
         self.nsit("replace", "r1", "--text", "Keep handlers under 50 lines")
