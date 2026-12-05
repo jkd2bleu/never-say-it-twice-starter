@@ -93,6 +93,44 @@ class StoreTests(Project):
         self.assertIn("earlier reason, from r1: floats caused rounding bugs", r["why"])
         self.assertEqual(Store(self.root).get("r1")["applies"], "whole project")
 
+    def test_reason_check(self):
+        from nsit.cli import reason_problems
+        weak = [("Log with debug(), never console.log", "Project logging convention"),
+                ("Log with debug(), never console.log", "Project logging convention; console.log was left in a.js twice"),
+                ("Use pnpm, not npm", "consistency"), ("Use pnpm, not npm", "we use pnpm, not npm"),
+                ("Keep handlers thin", "the user asked for it"), ("Use debug", "")]
+        good = [("Prices in integer cents", "Floats caused rounding bugs on invoices last year"),
+                ("Log with debug()", "console.log output leaks into users' terminals"),
+                ("Use 2-space indentation", "matches the rest of the codebase so diffs stay small"),
+                ("Don't edit examples/", "Priya is rewriting them on docs-v5; edits here would conflict (inferred)"),
+                ("Run npm install before npm test", "node_modules is not present in a fresh checkout")]
+        for text, why in weak:
+            self.assertTrue(reason_problems({"text": text, "why": why}), why)
+        for text, why in good:
+            self.assertEqual(reason_problems({"text": text, "why": why}), [], why)
+
+    def test_reason_check_on_add_and_on_a_change_without_a_new_reason(self):
+        _, out = self.nsit("add", "--text", "Use pnpm, not npm", "--why", "consistency", "--topic", "pm")
+        self.assertIn("Reason check (r1)", out)
+        self.assertIn("nsit replace r1 --why", out)
+        _, out = self.nsit("replace", "r1", "--text", "Use pnpm, not npm", "--why", "npm writes a second lockfile")
+        self.assertIn("Updated r1 in place", out)  # only the reason changed: same rule, same id
+        _, out = self.nsit("replace", "r1", "--text", "Use pnpm or bun, not npm")
+        self.assertIn("the rule changed but its reason is the old one", out)
+        self.assertEqual(Store(self.root).get("r2")["status"], "active")  # the rule is kept either way
+
+    def test_fixing_only_the_reason_keeps_one_rule_and_no_echo(self):
+        self.nsit("add", "--text", "Prices in integer cents", "--why", "floats caused rounding bugs on invoices",
+                  "--topic", "money")
+        self.nsit("replace", "r1", "--text", "Prices in integer cents; percentages may be decimals")
+        _, out = self.nsit("replace", "r2", "--text", "Prices in integer cents; percentages may be decimals", "--why",
+                           "float prices caused invoice rounding bugs; percentages are rates, so decimals are fine")
+        self.assertIn("Updated r2 in place", out)
+        store = Store(self.root)
+        self.assertEqual([r["id"] for r in store.active()], ["r2"])
+        self.assertNotIn("earlier reason", store.get("r2")["why"])  # the new reason already covers it
+        self.assertEqual(self.read("CLAUDE.md").count("earlier reason"), 0)
+
     def test_replace_keeps_unspecified_fields(self):
         self.nsit("add", "--text", "Keep handlers thin", "--paths", "src/api/**", "--why", "testability")
         self.nsit("replace", "r1", "--text", "Keep handlers under 50 lines")

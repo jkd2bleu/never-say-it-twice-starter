@@ -96,6 +96,8 @@ def cmd_add(args, store, clean, replaces=None):
     changed = render.render(store)
     if action == "replaced":
         print("Replaced %s with %s: %s" % (old["id"], rule["id"], rule["text"]))
+    elif action == "updated":
+        print("Updated %s in place (same rule, better reason or scope): %s" % (rule["id"], rule["text"]))
     elif action == "unchanged":
         print("Already kept as %s (confirmed again, no duplicate added): %s" % (rule["id"], rule["text"]))
     else:
@@ -104,8 +106,9 @@ def cmd_add(args, store, clean, replaces=None):
         for where, line in stale.similar_handwritten(store.root, rule["text"]):
             print("A hand-written line says nearly the same: %s \"%s\". Remove it (or fix it if it is out of date), "
                   "so there is one line: the kept rule has the why and the source." % (where, line[:100]))
-    if not rule.get("why"):
-        print("Tip: add the reason with `nsit replace %s --why \"...\"`; a rule without a why is easy to break." % rule["id"])
+    for problem in reason_problems(rule, old if action == "replaced" else None, given_why=bool(args.why)):
+        print("Reason check (%s): %s Fix it now with: nsit replace %s --why \"<what goes wrong without this rule>\""
+              % (rule["id"], problem, rule["id"]))
     if changed:
         print("Wrote: %s" % ", ".join(changed))
     return 0
@@ -179,6 +182,65 @@ def recent_failures(root, max_age=3 * 3600):
             out.append(item)
         return out
     return []
+
+
+_GENERIC_WORDS = re.compile(r"\b(convention|conventions|consistency|consistent|best practices?|standards?|style|policy|"
+                            r"preference|preferred|cleanliness|clean code|readability|good practice|the rule|rules?|"
+                            r"guidelines?|house style|how we do it|our way)\b", re.I)
+_HISTORY_WHY = re.compile(
+    r"\b(was|were|got|has been|had been|kept being|keeps being) (left|used|added|broken|forgotten|missed|ignored)"
+    r"\b[^;]{0,80}?\b(again|twice|before|more than once|repeatedly|several times)\b|\b(you|claude|the agent) "
+    r"(did|used|left|added|forgot|broke)\b|\b(the (user|person) (said|asked|wants)|as requested|user request|"
+    r"asked for it)\b", re.I)
+_CONSEQUENCE = re.compile(r"\b(because|so that|otherwise|would|could|causes?|caused|breaks?|fails?|failed|leaks?|risks?|"
+                          r"bugs?|conflicts?|slow|faster|safer|costs?|lose|lost|wrong|ends? up|leads? to|prevents?|"
+                          r"avoids?|needs?|requires?|can'?t|cannot|won'?t|respects?|hides?|noise|noisy|confus\w*|"
+                          r"duplicat\w*|outages?|security|secrets?|crash\w*|corrupt\w*|missing|not present|no longer|"
+                          r"rewrit\w*|overwrit\w*|generated|regenerat\w*)\b", re.I)
+
+
+def _clause_kind(clause):
+    """'generic', 'history', 'reason', or '' for an empty clause."""
+    c = clause.strip()
+    if not c:
+        return ""
+    if _CONSEQUENCE.search(c):
+        return "reason"
+    if _HISTORY_WHY.search(c):
+        return "history"
+    if _GENERIC_WORDS.search(c) and len(c.split()) <= 8:
+        return "generic"
+    return "reason"
+
+
+def reason_problems(rule, old=None, given_why=True):
+    """What is weak about a rule's reason. The rule is kept either way; Claude is asked to fix the reason."""
+    why = (rule.get("why") or "").strip()
+    out = []
+    if not why:
+        return ["it has no reason, and a rule without a why gets broken. Use the person's reason, or the one you infer "
+                "(say \"(inferred)\")."]
+    core = re.sub(r"\(earlier reason, from r\d+:.*\)$", "", why).replace("(inferred)", "").strip()
+    rule_words = set(re.findall(r"[a-z0-9_]{3,}", rule["text"].lower()))
+    why_words = set(re.findall(r"[a-z0-9_]{3,}", core.lower())) - {"the", "and", "not", "use", "for", "with", "never"}
+    kinds = [k for k in (_clause_kind(c) for c in re.split(r"[;,]|\s[-–—]\s|\.\s", core)) if k]
+    if kinds and "reason" not in kinds:
+        if "history" in kinds:
+            out.append("the reason tells how the rule came up (\"%s\"), not why it exists. Say what goes wrong "
+                       "without it." % core[:80])
+        else:
+            out.append("\"%s\" names a habit, not a reason. Say what goes wrong without the rule." % core[:80])
+    elif why_words and len(why_words & rule_words) / float(len(why_words)) >= 0.8:
+        out.append("the reason repeats the rule. Say what goes wrong without it.")
+    if old is not None and normalize_text(rule["text"]) != normalize_text(old["text"]):
+        if not given_why or normalize_text(core) == normalize_text(old.get("why") or ""):
+            out.append("the rule changed but its reason is the old one. Give the reason for the change too (the "
+                       "person's, or \"(inferred)\"); the earlier reason is kept with it.")
+    return out
+
+
+def normalize_text(t):
+    return re.sub(r"\W+", " ", (t or "").lower()).strip()
 
 
 def cmd_retire(args, store, clean):

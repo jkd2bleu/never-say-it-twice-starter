@@ -118,21 +118,26 @@ class Store(object):
             old = None if not replaces else old
         stamp = now_iso()
         if old is not None:
-            if normalize(old["text"]) == normalize(rule["text"]) and not replaces:
-                # Same rule said again: keep one line, refresh what's new.
+            if normalize(old["text"]) == normalize(rule["text"]):
+                # Same rule said again, or only its reason/scope improved: keep one rule and one id.
                 for key in ("why", "paths", "when", "until", "enforce", "topic"):
                     if rule.get(key):
                         old[key] = rule[key]
-                old.setdefault("confirmations", []).append({"by": rule["source"]["by"], "on": stamp[:10]})
+                if replaces:
+                    old.setdefault("history", []).append({"on": stamp, "by": rule["source"]["by"],
+                                                          "change": "reason or scope updated"})
+                else:
+                    old.setdefault("confirmations", []).append({"by": rule["source"]["by"], "on": stamp[:10]})
                 old["updated"] = stamp
-                return old, "unchanged", None
+                return old, ("updated" if replaces else "unchanged"), None
             for key in ("why", "paths", "when", "topic", "enforce"):
                 if not rule.get(key) and old.get(key):
                     rule[key] = old[key]
-            if old.get("why") and rule.get("why") and similarity(old["why"], rule["why"]) < 0.6 \
-                    and normalize(old["why"]) not in normalize(rule["why"]):
+            earlier = _EARLIER.sub("", old.get("why") or "").strip()
+            if earlier and rule.get("why") and not _covers(rule["why"], earlier):
                 # Keep the reason the rule existed in the first place; the new one explains the change.
-                rule["why"] = "%s (earlier reason, from %s: %s)" % (rule["why"].rstrip("."), old["id"], old["why"].rstrip("."))
+                rule["why"] = "%s (earlier reason, from %s: %s)" % (
+                    _EARLIER.sub("", rule["why"]).strip().rstrip("."), old["id"], earlier.rstrip("."))
             old["status"] = "retired"
             old["retired"] = {"on": stamp, "reason": "replaced by a newer rule", "by": rule["source"]["by"]}
             rule["id"] = self._new_id()
@@ -175,6 +180,18 @@ class Store(object):
                 if attempt == 9:
                     raise
                 time.sleep(0.05)
+
+
+_EARLIER = re.compile(r"\s*\(earlier reason, from r\d+:.*\)\s*$", re.S)
+
+
+def _covers(new_why, old_why):
+    """Does the new reason already say what the old one said (most of its words, or nearly the same text)?"""
+    words = lambda t: set(re.findall(r"[a-z0-9]{4,}", (t or "").lower()))
+    old_w = words(old_why)
+    if not old_w:
+        return True
+    return similarity(new_why, old_why) >= 0.6 or len(old_w & words(new_why)) / float(len(old_w)) >= 0.6
 
 
 def applies(rule):

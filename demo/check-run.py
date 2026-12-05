@@ -106,8 +106,10 @@ def score(out):
           "; ".join(r["text"] for r in money))
     lines = [l for l in claude_md.splitlines() if "indentation" in l.lower()]
     check(5, "duplicate hand-written line merged", len(lines) == 1, " | ".join(lines))
-    check(5, "no rule repeated in CLAUDE.md",
-          len(re.findall(r"integer cents", claude_md, re.I)) <= 2)  # rule line + its quote
+    every = claude_md + "".join(read(f) for f in glob.glob(os.path.join(p, ".claude/rules/nsit-*.md")))
+    rule_lines = [l for l in every.splitlines() if l.startswith("- **") and re.search(r"integer cents", l, re.I)]
+    check(5, "no rule repeated (one money rule line across CLAUDE.md and .claude/rules)", len(rule_lines) == 1,
+          " | ".join(rule_lines))
 
     logrule = [r for r in active if (r.get("enforce") or {}).get("content") or "console" in json.dumps(r.get("enforce"))]
     check(6, "a rule broken again is now blocked", logrule and logrule[0]["enforce"].get("mode") == "block",

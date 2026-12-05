@@ -58,4 +58,9 @@ nsit replace r4 --text "Use date-fns for dates, not dayjs" --why "we moved to da
 nsit retire r2 --reason "the freeze ended"
 ```
 
+`nsit` checks the reason. If it prints **Reason check**, fix it right away with the `nsit replace <id> --why "..."` it shows:
+- a habit is not a reason: "project convention", "consistency", "best practice" → say what goes wrong without the rule;
+- the story is not a reason: "it was left in twice" → say why it matters;
+- a changed rule needs the reason for the change, not only the old one (the old reason is kept with it).
+
 After keeping a rule, tell the person in one short line what you kept (or changed) and where.

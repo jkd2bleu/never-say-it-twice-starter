@@ -98,7 +98,7 @@ Keep them current with this command (run it in Bash as a command of its own, not
   {nsit} replace <id> --text "..."   (when a rule changed: never add a rule that contradicts an old one)
   {nsit} block <id> --bash "<regex>" | --path "<glob>"   (a rule that got broken again: block it instead of reminding)
   {nsit} retire <id> --reason "..."  |  {nsit} list
-Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule. The `remember` skill has the details."""
+Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule. If nsit prints "Reason check", fix the reason at once with the `replace` command it gives: a reason says what goes wrong without the rule. The `remember` skill has the details."""
 
 
 def session_start(data):

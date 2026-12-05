@@ -69,7 +69,7 @@ A kept rule looks like this in `CLAUDE.md`:
 | **Know when a rule stops applying** | Rules can carry an end condition: `merged:<branch>`, `release:<version>`, `tag:<tag>`, `date:<YYYY-MM-DD>`, `gone:<path>`, `exists:<path>`. The hooks check them at session start, on every message and right before blocking anything, and retire the rules that ended (their blocks end too), so a branch merged mid-session lifts its rule at once. It also checks every instruction (the plugin's and your hand-written `CLAUDE.md` and `.claude/rules/` lines) against the repo: paths that no longer exist (also inside commands, like `pytest tests/test_x.py::test_y`), and package scripts, make targets, just recipes, tox environments, nox sessions and `python -m` modules that are gone. It suggests what they became (a file with the same name elsewhere, a close name next to it, the nearest script or target), and Claude fixes them in place. A message that names one of these that doesn't exist ("run `npm run dev`" when there is no `dev` script) gets the same check, so the mistake is caught before it fails. |
 | **Apply a rule only where it belongs** | Folder rules go to `.claude/rules/nsit-<folder>.md` with a `paths:` list, which Claude Code loads only for matching files. The `PreToolUse` hook also shows a folder's rules when a file tool *or a shell command* touches it (once per session). Task rules ("when writing a migration") stay out of `CLAUDE.md` and are shown only when a prompt or command is about that task. |
 | **Learn from what went wrong** | `PostToolUseFailure` remembers failed commands for the session. When a related command then works, or the error is about the project's setup (missing script, command not found, missing module…), Claude is asked to keep how it really works. A `Stop` hook gives one last nudge if a lesson wasn't kept. Repeating the same command after a code fix is not treated as a lesson. |
-| **Keep the instructions clean** | Every rule goes through one store. Saying a rule again keeps one line, the same topic replaces the old rule, and `replace <id>` keeps the fields you didn't change. `nsit add` points out a hand-written line that already says the same thing so Claude removes it. Duplicate hand-written lines are flagged at session start. Retired rules leave the instruction files, so they stay short. |
+| **Keep the instructions clean** | Every rule goes through one store. Saying a rule again keeps one line, the same topic replaces the old rule, and `replace <id>` keeps the fields you didn't change. `nsit add` points out a hand-written line that already says the same thing so Claude removes it. Duplicate hand-written lines are flagged at session start. Retired rules leave the instruction files, so they stay short. Fixing only a rule's reason or scope updates it in place (same id) instead of adding a replacement. |
 | **Stop a rule being broken again** | A rule can name what breaks it: a command regex (`--block-bash`), files (`--block-path`) or code that may not be added to its files (`--block-content`; also caught when written through the shell with `sed -i`, `echo >>` or `tee`). The `PreToolUse` hook denies those actions with the rule, its reason, who set it and what to do instead, and Claude carries on with the rest of the task. When you say a rule was broken *again*, Claude is asked to add the block. **Hand-written rules count too:** a line in `CLAUDE.md` or `.claude/rules/` that forbids a command or a path in backticks ("Never run `npm install`", "Use `pnpm`, not `npm`", "Don't edit `src/generated/`") is watched. A plain line is enforced from the first break (it was written down: that was the reminder); a line with a condition ("without", "unless", "only when"…) gets one reminder, then a block. The block message quotes the line and offers to turn it into a kept rule with a why and a source. |
 
 ## What it writes, and where
@@ -91,6 +91,17 @@ All in the project you use it on. Nothing is written anywhere else.
 None in normal use. The plugin runs `git` locally (to read the user name, branches and tags) and reads files in the project. Hooks make no model calls.
 
 The one exception is **`nsit replay`**, which only runs when someone types it (the hook never auto-approves it): it runs the `claude` CLI (`claude -p`) twice per run, in two throwaway copies of the project, on your own Claude login and usage, to see whether a rule changes what Claude does. Nothing else is sent anywhere, and the copies are deleted afterwards.
+
+### Reason check
+
+Every rule's reason is checked when it is kept. `nsit add` / `nsit replace` keep the rule either way, and print a **Reason check** with the command to fix it when the reason:
+- is missing;
+- names a habit instead of a reason ("project convention", "consistency", "best practice");
+- only tells how the rule came up ("console.log was left in twice", "the user asked for it");
+- repeats the rule;
+- belongs to the old version of a changed rule (the reason for the change is asked for; the earlier reason is kept with it, once).
+
+A reason says what goes wrong without the rule ("console.log output leaks into users' terminals").
 
 ## The `nsit` command
 
@@ -161,7 +172,7 @@ Beyond the six jobs:
 
 ## How it was tested
 
-- **Unit tests:** 73, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules, replay and the cross-platform behaviour (`python3 -m unittest discover -s solution/tests`).
+- **Unit tests:** 76, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules, replay and the cross-platform behaviour (`python3 -m unittest discover -s solution/tests`).
 - **Scenario runs:** `demo/run-scenarios.sh` plays 11 fresh sessions (only this plugin loaded, like `./try-plugin`) on the bookshelf sample project and `demo/check-run.py` scores 18 checks across the six jobs. Three runs in parallel passed 53 of 54 checks; the miss (recalling a folder-only rule when asked "what rules do we have?") was fixed. The latest full run passed 18 of 18.
 - **Graded like the final round:** the scenario run three times on fresh projects, then `demo/judge-kept.py` has a separate model read everything the plugin kept and grade every rule on why, where it came from and where it applies. Last three rounds: 57 of 57 checks across the three tries each time, 15 of 15 kept rules with all three, judge scores between 9 and 10 out of 10, no duplicates, contradictions or secrets.
 - **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed (twice).
