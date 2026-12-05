@@ -290,10 +290,17 @@ def breaks(store, tool, inp, touched):
                 pass
         if enf.get("content"):
             # A content rule: code matching the regex may not be added to the rule's files.
-            if tool in EDIT_TOOLS and touched:
-                scope = r.get("paths") or ["**"]
-                if any(P.matches(g, t) for g in scope for t in touched) and _adds(enf["content"], tool, inp):
-                    out.append(r)
+            scope = r.get("paths") or ["**"]
+            in_scope = touched and any(P.matches(g, t) for g in scope for t in touched)
+            if tool in EDIT_TOOLS and in_scope and _adds(enf["content"], tool, inp):
+                out.append(r)
+            elif tool == "Bash" and in_scope and _writes(inp.get("command", "")):
+                # The same code written through the shell (sed -i, echo >>, tee, a heredoc) is the same break.
+                try:
+                    if re.search(enf["content"], inp.get("command", "")):
+                        out.append(r)
+                except re.error:
+                    pass
             continue
         if tool in EDIT_TOOLS + ("Bash",) and enf.get("paths") and touched:
             if tool == "Bash" and not _writes(inp.get("command", "")):

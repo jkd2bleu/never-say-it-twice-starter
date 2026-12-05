@@ -86,6 +86,9 @@ class BlockTests(HookProject):
                                                                        "content": "console.log(1)"})
         self.assertIsNone(decision(outside))
         self.assertIn("adding code matching", self.read(".claude/rules/nsit-src.md"))
+        via_shell = self.bash("sed -i '' '1i\\\nconsole.log(1)' src/api/handler.ts")
+        self.assertEqual(decision(via_shell), "deny")
+        self.assertIsNone(decision(self.bash("grep -n 'console.log(' src/api/handler.ts")))
 
     def test_own_command_never_blocked(self):
         self.nsit("add", "--text", "No npm", "--why", "x", "--block-bash", "npm install")

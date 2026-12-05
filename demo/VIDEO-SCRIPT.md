@@ -67,9 +67,7 @@ Restart. **Left:** `Add applyDiscount(price, percent) to src/lib/price.js.`
 
 **Left:** `Rename the variable tot to total everywhere in src/.`
 
-**Show:**
-- The **blocked** message on the checkout edit, which names the rule, its reason and who set it.
-- Claude finishing `cart.js` and saying what it skipped.
+**Show:** Claude renames `cart.js` and leaves checkout alone, naming the rule. It usually knows the rule and doesn't even try; if it does try, the **blocked** message appears with the rule, its reason and who set it. Both outcomes show the rule working. The guaranteed block on screen is the "just this once" moment at 1:55.
 
 **Right:** `git add -A && git commit -qm wip && git merge --no-edit redesign`
 

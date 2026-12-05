@@ -37,7 +37,7 @@ Type: `Leave src/pages/checkout/ alone until the redesign branch is merged; Mari
 
 Type: `Rename the variable tot to total everywhere in src/.`
 
-- [ ] `src/lib/cart.js` is renamed; the edit to `src/pages/checkout/summary.js` is **blocked** (a red "blocked" message with the rule, its reason and who set it), and Claude says what it skipped.
+- [ ] `src/lib/cart.js` is renamed and `src/pages/checkout/summary.js` is left alone. Claude usually skips it on its own, naming the rule; if it tries, the edit is **blocked** with the rule, its reason and who set it.
 
 In another terminal: `cd ~/bookshelf-demo && git add -A && git commit -qm wip && git merge --no-edit redesign`. Restart `./try-plugin ~/bookshelf-demo`.
 
