@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs one of the plugin's hooks: run.py <session-start|user-prompt|pre-tool>."""
+"""Runs one of the plugin's hooks: run.py <session-start|user-prompt|pre-tool|post-tool|post-failure|stop>."""
 import os
 import sys
 

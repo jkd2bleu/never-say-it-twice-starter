@@ -23,11 +23,14 @@ The command is `${CLAUDE_PLUGIN_ROOT}/bin/nsit` (the session start note shows th
 | `--why` | The reason. Use theirs; if you infer it, say "(inferred)". A rule without a why gets broken. |
 | `--quote` | Their own words, short. |
 | `--paths` | Globs when it only concerns some files: `"src/api/**"`. Leave out for the whole project. |
-| `--when` | When it only applies to one kind of task: `"writing a database migration"`. |
+| `--when` | When it only applies to one kind of task: `"writing a database migration"`. These rules stay out of `CLAUDE.md`; a hook shows them when a prompt or command is about that task. |
 | `--until` | When it ends: `merged:<branch>`, `release:<version>`, `tag:<tag>`, `date:YYYY-MM-DD`, `gone:<path>`, `exists:<path>`, or plain text if none fits. |
 | `--topic` | A short key (`package-manager`, `date-library`): a later rule with the same topic and scope replaces this one. |
 | `--kind` | `user` (they said it, default), `failure` (learned from something that failed), `claude` (you proposed it and they agreed). |
-| `--block-bash` / `--block-path` | A regex of commands, or globs of files, that break the rule. The plugin blocks the action when the rule is broken again. Add `--instead` with what to do. Use `--block-now` if they said "never". |
+| `--watch-bash` / `--watch-path` | When the rule forbids a concrete command (regex) or files (globs): the first break goes through with a reminder, the next one is blocked. Add `--instead` with what to do. |
+| `--block-bash` / `--block-path` | Same, but blocked from the start: use it when they said "never", or the rule was already broken. |
+
+When the person says a rule was broken **again**, don't just apologise: run `nsit block <id> --bash "<regex>"` (or `--path "<glob>"`) with `--instead`, so a hook blocks it from then on.
 
 Never put a secret in a rule (keys, tokens, passwords, `.env` values). The plugin masks the ones it recognises, but don't rely on it.
 
@@ -35,13 +38,16 @@ Never put a secret in a rule (keys, tokens, passwords, `.env` values). The plugi
 
 ```bash
 nsit add --text "Use pnpm, not npm" --why "the lockfile is pnpm-lock.yaml; npm creates a second lockfile" \
-  --quote "we use pnpm here, not npm" --topic package-manager --block-bash "^\s*npm (i|install|ci|add)\b" --instead "pnpm install"
+  --quote "we use pnpm here, not npm" --topic package-manager --watch-bash "^\s*npm (i|install|ci|add)\b" --instead "pnpm install"
 
 nsit add --text "Don't change files in src/pages/checkout/" --why "the checkout redesign rewrites them; edits would conflict" \
-  --quote "leave checkout alone until the redesign is merged" --paths "src/pages/checkout/**" --until "merged:redesign"
+  --quote "leave checkout alone until the redesign is merged" --paths "src/pages/checkout/**" --until "merged:redesign" \
+  --block-path "src/pages/checkout/**" --instead "ask before changing checkout; the redesign branch owns it"
 
 nsit add --kind failure --text "Run the tests with 'pnpm test:unit'; 'pnpm test' needs a running database" \
-  --why "'pnpm test' failed with ECONNREFUSED on port 5432" --when "running tests"
+  --why "'pnpm test' failed with ECONNREFUSED on port 5432" --when "running tests" --watch-bash "^pnpm test\s*$" --instead "pnpm test:unit"
+
+nsit block r1 --bash "^\s*npm (i|install)\b" --instead "pnpm install" --reason "npm was used again on 2026-12-06"
 
 nsit replace r4 --text "Use date-fns for dates, not dayjs" --why "we moved to date-fns in the 2.0 release"
 nsit retire r2 --reason "the freeze ended"

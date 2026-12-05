@@ -1,5 +1,12 @@
 """Hook entry points. Each reads the hook's JSON on stdin and prints its answer.
 
+  session-start   end expired rules, flag stale instructions, explain the nsit command
+  user-prompt     nudge Claude to keep decisions; show rules for the moment the prompt is about
+  pre-tool        let nsit run; block or warn on rule breaks; show rules for the files/command touched
+  post-failure    remember a failed command (masked, short) for this session
+  post-tool       when a command works after a related one failed, ask Claude to keep the lesson
+  stop            before finishing, a last nudge if a lesson from a failure was not kept
+
 Hooks never break the session: any error is swallowed and the hook answers nothing.
 """
 import json
@@ -8,12 +15,17 @@ import re
 import shlex
 import sys
 
+from . import paths as P
 from . import render
 from .cli import run_checks
+from .redact import Redactor
+from .session import Session, cleanup, ensure_ignored
 from .store import Store, project_root
 
 PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NSIT = os.path.join(PLUGIN_ROOT, "bin", "nsit")
+FILE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit")
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
 
 def nsit_cmd():
@@ -38,22 +50,63 @@ def root_for(data):
     return project_root(data.get("cwd"))
 
 
+def short(r):
+    s = '%s "%s"' % (r["id"], r["text"].rstrip("."))
+    if r.get("why"):
+        s += " (why: %s)" % r["why"].rstrip(".")
+    return s
+
+
+# ------------------------------------------------------------------ moments
+_GENERIC = set("""a an the and or of to in on for with when while before after during any some this that these those
+it its is are be being been you your we our i my me at by from into about as do doing does done
+write writing written add adding make making create creating run running use using work working change changing
+edit editing update updating new file files code task tasks thing things time something project""".split())
+
+
+def _stems(text):
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if len(w) < 3 or w in _GENERIC:
+            continue
+        for suf in ("ations", "ation", "ings", "ing", "ies", "es", "ed", "s"):
+            if w.endswith(suf) and len(w) - len(suf) >= 4:
+                w = w[: -len(suf)]
+                break
+        out.add(w)
+    return out
+
+
+def moment_rules(store, text):
+    """Active rules for a task or moment that the text is about."""
+    words = _stems(text)
+    hits = []
+    for r in store.active():
+        if r.get("when") and not r.get("paths") and _stems(r["when"]) & words:
+            hits.append(r)
+    return hits
+
+
 # ------------------------------------------------------------------ SessionStart
 HOW_TO = """never-say-it-twice keeps this project's rules (decisions, conventions, lessons from failures) in CLAUDE.md and .claude/rules/nsit-*.md, each with why, who said it, where it applies and when it ends.
 Keep them current with this command (run it in Bash; it needs no approval):
-  {nsit} add --text "<one short instruction>" --why "<reason>" --quote "<their words>" [--paths "<glob>"] [--when "<task>"] [--until "<condition>"] [--topic <key>]
+  {nsit} add --text "<one short instruction>" --why "<reason>" --quote "<their words>" [--paths "<glob>"] [--when "<task>"] [--until "<condition>"] [--topic <key>] [--watch-bash "<regex>" | --watch-path "<glob>"]
   {nsit} replace <id> --text "..."   (when a rule changed: never add a rule that contradicts an old one)
+  {nsit} block <id> --bash "<regex>" | --path "<glob>"   (a rule that got broken again: block it instead of reminding)
   {nsit} retire <id> --reason "..."  |  {nsit} list
-Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule."""
+Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule. The `remember` skill has the details."""
 
 
 def session_start(data):
     root = root_for(data)
+    cleanup(root)
     store = Store(root)
     expired, unsure, problems = run_checks(store, apply=True)
     if expired:
         store.save()
     render.render(store)
+    if os.path.exists(store.path):
+        ensure_ignored(root)
     parts = [HOW_TO.format(nsit=nsit_cmd())]
     notes = []
     if expired:
@@ -61,6 +114,11 @@ def session_start(data):
         for r, detail in expired:
             parts.append("  - %s \"%s\": %s" % (r["id"], r["text"], detail))
         notes.append("%d rule%s ended" % (len(expired), "" if len(expired) == 1 else "s"))
+    moments = [r for r in store.active() if r.get("when") and not r.get("paths")]
+    if moments:
+        parts.append("Rules for certain moments (the full rule is shown when the moment comes; `list` shows all):")
+        for r in moments:
+            parts.append("  - %s: when %s" % (r["id"], r["when"]))
     if unsure:
         parts.append("Rules whose end condition can't be checked automatically. If you learn it is met, retire the rule:")
         for r in unsure:
@@ -90,21 +148,38 @@ _CUES = [
     r"\b(remember|keep in mind|note that|fyi|heads up)\b",
 ]
 _CUE_RE = re.compile("|".join(_CUES), re.I)
+_AGAIN_RE = re.compile(r"\b(again|(i|we) (already )?(told|said|asked)|keeps? (doing|using|running|breaking|forgetting)"
+                       r"|you (keep|forgot|ignored)|still (using|doing|running)|how many times|once more)\b", re.I)
 
-PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with the reason they gave (or the one you can infer, say so), --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>). If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
+PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with the reason they gave (or the one you can infer, say so), --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --watch-bash/--watch-path when it forbids a concrete command or files. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
+
+AGAIN_NOTE = """never-say-it-twice: the person says a rule was broken again. A reminder was not enough, so block the action: if a kept rule covers it, run `{nsit} block <id> --bash "<regex of the command>"` (or --path "<glob>" for files) with --instead "<the right way>"; if no rule covers it yet, `add` it with --block-bash/--block-path. Then fix what was done wrong."""
 
 
 def user_prompt(data):
     prompt = data.get("prompt") or ""
-    if prompt.strip().startswith("/") or not _CUE_RE.search(prompt):
+    if prompt.strip().startswith("/"):
         return
-    emit("UserPromptSubmit", PROMPT_NOTE.format(nsit=nsit_cmd()))
+    root = root_for(data)
+    store = Store(root)
+    parts = []
+    if _AGAIN_RE.search(prompt):
+        parts.append(AGAIN_NOTE.format(nsit=nsit_cmd()))
+    elif _CUE_RE.search(prompt):
+        parts.append(PROMPT_NOTE.format(nsit=nsit_cmd()))
+    hits = moment_rules(store, prompt)
+    if hits:
+        sess = Session(root, data.get("session_id"))
+        new = sess.not_shown([r["id"] for r in hits])
+        if new:
+            sess.save()
+            parts.append("never-say-it-twice: kept rules for what this is about:\n" +
+                         "\n".join("  - when %s: %s" % (r["when"], short(r)) for r in hits if r["id"] in new))
+    if parts:
+        emit("UserPromptSubmit", "\n\n".join(parts))
 
 
 # ------------------------------------------------------------------ PreToolUse
-_SAFE_OPS = set()
-
-
 def is_own_command(command):
     """True when the shell command only runs this plugin's nsit (no pipes, chains, redirects or substitutions)."""
     if "`" in command or "$(" in command or "\n" in command:
@@ -129,19 +204,251 @@ def is_own_command(command):
         return False
 
 
+def breaks(store, tool, inp, touched):
+    """Active rules with an enforce pattern that this tool call breaks."""
+    out = []
+    for r in store.active():
+        enf = r.get("enforce") or {}
+        if tool == "Bash" and enf.get("bash"):
+            try:
+                if re.search(enf["bash"], inp.get("command", "")):
+                    out.append(r)
+                    continue
+            except re.error:
+                pass
+        if tool in EDIT_TOOLS + ("Bash",) and enf.get("paths") and touched:
+            if tool == "Bash" and not _writes(inp.get("command", "")):
+                continue
+            if any(P.matches(g, t) for g in enf["paths"] for t in touched):
+                out.append(r)
+    return out
+
+
+_WRITE_CMD = re.compile(r"(^|[;&|]\s*)(rm|mv|cp|sed\s+-i|perl\s+-pi|tee|truncate|touch|git\s+(checkout|restore|rm|mv))\b|>\s*\S")
+
+
+def _writes(command):
+    return bool(_WRITE_CMD.search(command))
+
+
+def block_reason(r):
+    enf = r["enforce"]
+    lines = ["Blocked by never-say-it-twice: this breaks the project rule %s." % short(r)]
+    if enf.get("instead"):
+        lines.append("Instead: %s" % enf["instead"])
+    src = r.get("source") or {}
+    lines.append("The rule was set by %s on %s and has been broken before, so it is now blocked instead of "
+                 "reminded." % (src.get("by") or "the person", src.get("on", "?")))
+    lines.append("If the person explicitly wants an exception, tell them about the rule and let them decide "
+                 "(retiring it: `%s retire %s --reason \"...\"`)." % (nsit_cmd(), r["id"]))
+    return "\n".join(lines)
+
+
 def pre_tool(data):
     tool = data.get("tool_name")
     inp = data.get("tool_input") or {}
     if tool == "Bash" and is_own_command(inp.get("command", "")):
+        cmd = inp.get("command", "")
+        if "--kind failure" in cmd or "--kind=failure" in cmd:
+            root = root_for(data)
+            sess = Session(root, data.get("session_id"))
+            sess.data["lessons_recorded"] += 1
+            sess.save()
         emit("PreToolUse", permissionDecision="allow",
              permissionDecisionReason="never-say-it-twice: its own rule command")
         return
+    root = root_for(data)
+    store = Store(root)
+    if not store.active():
+        return
+    touched = P.tool_paths(tool, inp, root, data.get("cwd"))
+    broken = breaks(store, tool, inp, touched)
+    blocking = [r for r in broken if r["enforce"].get("mode") == "block" or r["enforce"].get("breaks", 0) >= 1]
+    if blocking:
+        for r in blocking:
+            r["enforce"]["blocked"] = r["enforce"].get("blocked", 0) + 1
+            if r["enforce"].get("mode") != "block":
+                r["enforce"]["mode"] = "block"
+                r["enforce"]["since"] = "broken again after a reminder"
+                store.log("blocked", rule=r["id"], reason="broken again after a reminder")
+        store.save()
+        render.render(store)
+        emit("PreToolUse", permissionDecision="deny",
+             permissionDecisionReason="\n\n".join(block_reason(r) for r in blocking),
+             system_message="never-say-it-twice blocked an action that breaks rule %s" %
+                            ", ".join(r["id"] for r in blocking))
+        return
+    parts = []
+    if broken:
+        for r in broken:
+            r["enforce"]["breaks"] = r["enforce"].get("breaks", 0) + 1
+            store.log("broken", rule=r["id"])
+        store.save()
+        render.render(store)
+        parts.append("never-say-it-twice: this action breaks the kept rule %s. It goes through this once; "
+                     "the next time it will be blocked. If you didn't mean to break the rule, undo what this did "
+                     "and do it the project's way%s." % (
+                         "; ".join(short(r) for r in broken),
+                         "".join(" (instead: %s)" % r["enforce"]["instead"] for r in broken if r["enforce"].get("instead"))))
+    # Rules for the files and the moment this action is about.
+    sess = Session(root, data.get("session_id"))
+    scoped = [r for r in store.active() if r.get("paths") and r not in broken
+              and any(P.matches(g, t) for g in r["paths"] for t in touched)]
+    if tool == "Bash":
+        scoped += [r for r in moment_rules(store, inp.get("command", "") + " " + inp.get("description", ""))
+                   if r not in broken]
+    new = sess.not_shown([r["id"] for r in scoped])
+    if new:
+        sess.save()
+        parts.append("never-say-it-twice: kept rules for what you are about to touch:\n" + "\n".join(
+            "  - %s%s" % (short(r), (" [applies to %s]" % ", ".join(r["paths"])) if r.get("paths")
+                          else " [when %s]" % r["when"]) for r in scoped if r["id"] in new))
+    if parts:
+        emit("PreToolUse", "\n\n".join(parts))
+
+
+# ------------------------------------------------------------------ failures
+_FAMILIES = [
+    {"npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx", "node", "deno", "corepack"},
+    {"python", "python3", "pip", "pip3", "pytest", "uv", "poetry", "pipenv", "tox", "nox", "ruff", "mypy"},
+    {"make", "just", "task"},
+    {"cargo", "rustc"},
+    {"go"},
+    {"docker", "docker-compose", "podman", "compose"},
+    {"bundle", "rake", "rails", "ruby", "rspec"},
+    {"mvn", "gradle", "./gradlew", "./mvnw", "gradlew", "mvnw"},
+    {"dotnet"},
+    {"php", "composer", "artisan"},
+]
+
+
+def _program(command):
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    words = [w for w in words if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+    while words and words[0] in ("sudo", "env", "time", "exec", "command"):
+        words = words[1:]
+    if "&&" in words:  # `cd x && real command`
+        words = words[len(words) - words[::-1].index("&&"):]
+    return os.path.basename(words[0]) if words else ""
+
+
+def _family(prog):
+    for i, fam in enumerate(_FAMILIES):
+        if prog in fam:
+            return i
+    return prog
+
+
+def _words(command):
+    return set(re.findall(r"[a-z0-9]{2,}", command.lower()))
+
+
+def related(failed, worked):
+    if " ".join(failed.split()) == " ".join(worked.split()):
+        return False  # the same command passing later means the code was fixed, not the way of working
+    if _family(_program(failed)) == _family(_program(worked)) and _program(worked):
+        return True
+    a, b = _words(failed), _words(worked)
+    return bool(a and b) and len(a & b) / float(len(a | b)) >= 0.3
+
+
+_TRIVIAL = re.compile(r"^\s*(ls|cat|echo|pwd|which|type|head|tail|grep|rg|find|wc|true|false|test|\[)\b")
+
+
+def post_failure(data):
+    if data.get("tool_name") != "Bash" or data.get("is_interrupt"):
+        return
+    cmd = (data.get("tool_input") or {}).get("command", "")
+    if not cmd or is_own_command(cmd) or _TRIVIAL.match(cmd):
+        return
+    root = root_for(data)
+    red = Redactor(root)
+    err = red(str(data.get("error") or ""))
+    err = re.sub(r"\s+", " ", err).strip()[:300]
+    sess = Session(root, data.get("session_id"))
+    telling = bool(_TELLING.search(err))
+    sess.data["failures"] = (sess.data["failures"] + [{"command": red(cmd)[:300], "error": err,
+                                                         "resolved_by": None, "telling": telling}])[-20:]
+    sess.save()
+    if telling:
+        emit("PostToolUseFailure", (
+            "never-say-it-twice: this failure says something about how the project is set up (%s). Once you know "
+            "the right way (check package.json, the Makefile, the README or the config), keep it so the next session "
+            "doesn't try the same thing: %s add --kind failure --text \"<do this, not that>\" --why \"<what failed>\" "
+            "--watch-bash \"<regex of the failing command>\" --instead \"<what works>\"" % (
+                _TELLING.search(err).group(0), nsit_cmd())))
+
+
+# Errors that are about the project's setup, not about the code being written.
+_TELLING = re.compile(
+    r"missing script|command not found|not found: |no such file or directory|no rule to make target|"
+    r"unknown (command|option|script|target)|is not recognized|modulenotfounderror|no module named|"
+    r"cannot find module|could not find|unrecognized arguments|did you mean|not installed|"
+    r"requires (node|python|version)|unsupported engine|engine .* is incompatible|enoent|econnrefused|"
+    r"permission denied|no tests ran|collected 0 items|lockfile|virtualenv|venv", re.I)
+
+
+def post_tool(data):
+    if data.get("tool_name") != "Bash":
+        return
+    resp = data.get("tool_response") or {}
+    if isinstance(resp, dict) and resp.get("interrupted"):
+        return
+    cmd = (data.get("tool_input") or {}).get("command", "")
+    if not cmd or is_own_command(cmd) or _TRIVIAL.match(cmd):
+        return
+    root = root_for(data)
+    sess = Session(root, data.get("session_id"))
+    open_fails = [f for f in sess.data["failures"] if not f.get("resolved_by") and related(f["command"], cmd)]
+    if not open_fails:
+        return
+    red = Redactor(root)
+    for f in open_fails:
+        f["resolved_by"] = red(cmd)[:300]
+    sess.save()
+    f = open_fails[-1]
+    emit("PostToolUse", (
+        "never-say-it-twice: `%s` failed earlier (%s) and now `%s` worked. If that difference is how this project "
+        "really works (the right command, a needed setup step, an env or version requirement), keep it so the next "
+        "session doesn't fail the same way:\n  %s add --kind failure --text \"<do this, not that>\" --why \"<what failed "
+        "and why>\" [--when \"<task>\"] [--paths \"<glob>\"] [--watch-bash \"<regex of the failing command>\"] "
+        "--instead \"<what works>\"\nSkip it if the failure was a one-off typo." % (
+            f["command"], f["error"][:160] or "no output", red(cmd)[:200], nsit_cmd())))
+
+
+def stop(data):
+    if data.get("stop_hook_active"):
+        return
+    root = root_for(data)
+    sess = Session(root, data.get("session_id"))
+    if sess.data.get("stop_nudged") or sess.data.get("lessons_recorded"):
+        return
+    pairs = [f for f in sess.data["failures"] if f.get("resolved_by") or f.get("telling")]
+    if not pairs:
+        return
+    sess.data["stop_nudged"] = True
+    sess.save()
+    listing = "\n".join("  - `%s` failed (%s)%s" % (
+        f["command"], f["error"][:120], ("; `%s` worked" % f["resolved_by"]) if f.get("resolved_by") else "")
+        for f in pairs[-5:])
+    sys.stdout.write(json.dumps({
+        "decision": "block",
+        "reason": "never-say-it-twice: before you finish, check what went wrong in this session:\n%s\n"
+                  "If any of these shows how the project really works, keep it with `%s add --kind failure ...` "
+                  "(see the remember skill), then finish. If they were one-off mistakes, just finish." % (listing, nsit_cmd()),
+    }))
 
 
 HANDLERS = {
     "session-start": session_start,
     "user-prompt": user_prompt,
     "pre-tool": pre_tool,
+    "post-failure": post_failure,
+    "post-tool": post_tool,
+    "stop": stop,
 }
 
 

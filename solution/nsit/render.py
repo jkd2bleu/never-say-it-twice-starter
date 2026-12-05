@@ -44,8 +44,14 @@ def rule_block(r):
         meta.append("Applies to: whole project")
     if until_text(r.get("until")):
         meta.append("Until: %s" % until_text(r["until"]))
-    if r.get("enforce"):
-        meta.append("Enforced by a hook")
+    enf = r.get("enforce")
+    if enf:
+        what = " and ".join(x for x in (("commands matching `%s`" % enf["bash"]) if enf.get("bash") else "",
+                                        ("edits to %s" % ", ".join("`%s`" % g for g in enf["paths"])) if enf.get("paths") else "") if x)
+        if enf.get("mode") == "block":
+            meta.append("Blocked by a hook: %s" % what)
+        else:
+            meta.append("Watched by a hook: %s (blocked if broken again)" % what)
     meta.append("id %s" % r["id"])
     lines.append("  " + " · ".join(meta) + ".")
     return "\n".join(lines)
@@ -55,17 +61,8 @@ def claude_md_section(rules):
     body = [START, "## Project rules", "",
             "_Kept by the never-say-it-twice plugin: each rule says why, who said it and where it applies. "
             "Change them with the plugin's `nsit` command so outdated lines are replaced, not added to._", ""]
-    plain = [r for r in rules if not r.get("when")]
-    timed = [r for r in rules if r.get("when")]
-    for r in plain:
+    for r in rules:
         body.append(rule_block(r))
-    if timed:
-        if plain:
-            body.append("")
-        body.append("### At certain moments")
-        body.append("")
-        for r in timed:
-            body.append(rule_block(r))
     body.append(END)
     return "\n".join(body)
 
@@ -153,12 +150,33 @@ def render_scoped(root, rules):
     return changed
 
 
+MOMENTS = os.path.join(".claude", "never-say-it-twice", "moments.md")
+
+
+def render_moments(root, rules):
+    """Rules for a task or moment: kept out of the always-loaded files, shown by a hook when the moment comes."""
+    path = os.path.join(root, MOMENTS)
+    if not rules:
+        if os.path.exists(path):
+            os.remove(path)
+            return True
+        return False
+    lines = ["# Rules for certain moments", "",
+             "_Kept by the never-say-it-twice plugin. Not loaded all the time: its hooks show a rule when "
+             "a prompt or a command matches its moment._", ""]
+    for r in rules:
+        lines.append(rule_block(r))
+    return _write_if_changed(path, "\n".join(lines) + "\n")
+
+
 def render(store):
     """Regenerate every file from the store. Returns the files that changed (relative paths)."""
     active = store.active()
     root = store.root
     changed = []
-    if render_claude_md(root, [r for r in active if not r.get("paths")]):
+    if render_claude_md(root, [r for r in active if not r.get("paths") and not r.get("when")]):
         changed.append("CLAUDE.md")
     changed += [os.path.relpath(p, root) for p in render_scoped(root, [r for r in active if r.get("paths")])]
+    if render_moments(root, [r for r in active if r.get("when") and not r.get("paths")]):
+        changed.append(MOMENTS)
     return changed

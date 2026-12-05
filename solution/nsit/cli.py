@@ -2,20 +2,23 @@
 
   nsit add --text "..." --why "..." [--quote "..."] [--paths "src/api/**"] [--when "..."]
            [--until "merged:redesign"] [--topic package-manager] [--replaces r3]
-           [--block-bash "regex"] [--block-path "glob"] [--instead "..."] [--kind user|failure|claude]
+           [--watch-bash "regex" | --block-bash "regex"] [--watch-path "glob" | --block-path "glob"]
+           [--instead "..."] [--kind user|failure|claude]
   nsit replace r3 --text "..." [...]     same as add --replaces r3, keeps fields you leave out
   nsit retire r3 --reason "..."
+  nsit block r3 [--bash "regex"] [--path "glob"]   block what breaks it, from now on
   nsit list [--all] [--json]
   nsit check [--apply]                   end conditions and stale instructions
   nsit render                            rewrite CLAUDE.md section and .claude/rules/nsit-*.md
 """
 import argparse
 import json
+import re
 import sys
 
 from . import conditions, render, stale
 from .redact import Redactor
-from .store import Store, make_rule, person, project_root
+from .store import Store, make_rule, now_iso, person, project_root
 
 
 def _split(values):
@@ -25,14 +28,24 @@ def _split(values):
     return out
 
 
-def _enforce(args, clean):
-    if not (args.block_bash or args.block_path):
+def _enforce(args, clean, base=None):
+    """block: denied from the start. watch: the first break is allowed with a reminder, the next is blocked."""
+    bash = getattr(args, "block_bash", None) or getattr(args, "watch_bash", None)
+    globs = getattr(args, "block_path", None) or getattr(args, "watch_path", None)
+    if not (bash or globs):
         return None
-    enf = {"instead": clean(args.instead) if args.instead else None, "after": 0 if args.block_now else 1}
-    if args.block_bash:
-        enf["bash"] = args.block_bash
-    if args.block_path:
-        enf["paths"] = _split(args.block_path)
+    if bash:
+        try:
+            re.compile(bash)
+        except re.error as exc:
+            raise SystemExit("--block-bash/--watch-bash is not a valid regex: %s" % exc)
+    blocking = bool(getattr(args, "block_bash", None) or getattr(args, "block_path", None))
+    enf = {"mode": "block" if blocking else "watch", "breaks": 0, "blocked": 0,
+           "instead": clean(args.instead) if getattr(args, "instead", None) else (base or {}).get("instead")}
+    if bash:
+        enf["bash"] = bash
+    if globs:
+        enf["paths"] = _split([globs])
     return enf
 
 
@@ -57,7 +70,7 @@ def cmd_add(args, store, clean, replaces=None):
         when=clean(args.when) if args.when else (base or {}).get("when"),
         until=until,
         topic=args.topic or (base or {}).get("topic"),
-        enforce=_enforce(args, clean) or (base or {}).get("enforce"),
+        enforce=_enforce(args, clean, (base or {}).get("enforce")) or (base or {}).get("enforce"),
     )
     rule, action, old = store.add(rule, replaces=replaces)
     store.log(action, rule=rule["id"], replaced=old["id"] if old else None)
@@ -86,6 +99,39 @@ def cmd_retire(args, store, clean):
     store.save()
     changed = render.render(store)
     print("Retired %s: %s" % (r["id"], r["text"]))
+    if changed:
+        print("Wrote: %s" % ", ".join(changed))
+    return 0
+
+
+def cmd_block(args, store, clean):
+    r = store.get(args.id)
+    if r is None or r.get("status") != "active":
+        print("No active rule %s." % args.id)
+        return 1
+    enf = dict(r.get("enforce") or {"breaks": 0, "blocked": 0})
+    if args.bash:
+        try:
+            re.compile(args.bash)
+        except re.error as exc:
+            print("Not a valid regex: %s" % exc)
+            return 1
+        enf["bash"] = args.bash
+    if args.path:
+        enf["paths"] = _split([args.path])
+    if args.instead:
+        enf["instead"] = clean(args.instead)
+    if not (enf.get("bash") or enf.get("paths")):
+        print("Say what to block: --bash '<regex of commands>' or --path '<glob of files>'.")
+        return 1
+    enf["mode"] = "block"
+    enf["since"] = clean(args.reason) or "it kept getting broken"
+    r["enforce"] = enf
+    r["updated"] = now_iso()
+    store.log("blocked", rule=r["id"], reason=enf["since"])
+    store.save()
+    changed = render.render(store)
+    print("Now blocking what breaks %s: %s" % (r["id"], r["text"]))
     if changed:
         print("Wrote: %s" % ", ".join(changed))
     return 0
@@ -155,10 +201,11 @@ def main(argv=None):
         p.add_argument("--when", help="the task or moment it applies to, e.g. 'writing a migration'")
         p.add_argument("--until", help="end condition: date:YYYY-MM-DD, merged:<branch>, tag:<t>, release:<v>, exists:<p>, gone:<p>, or text")
         p.add_argument("--topic", help="short key; a new rule with the same topic and scope replaces the old one")
-        p.add_argument("--block-bash", help="regex of shell commands this rule forbids")
-        p.add_argument("--block-path", help="globs of files this rule forbids editing")
+        p.add_argument("--watch-bash", help="regex of shell commands that break this rule: reminded the first time, blocked after")
+        p.add_argument("--watch-path", help="globs of files this rule forbids editing: reminded the first time, blocked after")
+        p.add_argument("--block-bash", help="like --watch-bash, but blocked from the start (the person said never, or it was broken before)")
+        p.add_argument("--block-path", help="like --watch-path, but blocked from the start")
         p.add_argument("--instead", help="what to do instead, shown when the action is blocked")
-        p.add_argument("--block-now", action="store_true", help="block from the first break, not the second")
 
     p = sub.add_parser("add", help="keep a new rule (or update the same one)")
     rule_args(p, True)
@@ -170,6 +217,12 @@ def main(argv=None):
     p.add_argument("id")
     p.add_argument("--reason", default="")
     p.add_argument("--by")
+    p = sub.add_parser("block", help="block the action that breaks a rule from now on")
+    p.add_argument("id")
+    p.add_argument("--bash", help="regex of shell commands to block")
+    p.add_argument("--path", help="globs of files that may not be edited")
+    p.add_argument("--instead", help="what to do instead")
+    p.add_argument("--reason", default="", help="why it is blocked now, e.g. 'broken again on 2026-12-06'")
     p = sub.add_parser("list", help="show the rules")
     p.add_argument("--all", action="store_true", help="include retired rules")
     p.add_argument("--json", action="store_true")
@@ -194,6 +247,8 @@ def main(argv=None):
         return cmd_add(args, store, clean, replaces=args.id)
     if args.cmd == "retire":
         return cmd_retire(args, store, clean)
+    if args.cmd == "block":
+        return cmd_block(args, store, clean)
     if args.cmd == "list":
         return cmd_list(args, store)
     if args.cmd == "check":
