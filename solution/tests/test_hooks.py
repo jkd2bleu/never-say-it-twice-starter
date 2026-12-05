@@ -188,34 +188,6 @@ class ScopeTests(HookProject):
         self.assertIn("down step", context(self.hook("user-prompt", prompt="Add a migration for the users table")))
 
 
-class UsageTests(HookProject):
-    def test_rule_that_never_comes_up_is_proposed_for_retirement(self):
-        from nsit.session import Usage
-        self.nsit("add", "--text", "Use pnpm, not npm", "--why", "lockfile")
-        self.nsit("add", "--text", "Keep invoices in UTC", "--why", "audits")
-        for i in range(3):
-            self.hook("session-start", session_id="s%d" % i)
-        self.bash("pnpm install")  # the pnpm rule comes up; the invoice rule never does
-        idle = Usage(self.root).idle(Store(self.root).active(), sessions=2, days=0)
-        self.assertEqual([r["id"] for r, n in idle], ["r2"])
-        os.environ["NSIT_IDLE_SESSIONS"] = "2"
-        os.environ["NSIT_IDLE_DAYS"] = "0"
-        try:
-            import importlib
-            import nsit.session
-            importlib.reload(nsit.session)
-            importlib.reload(hooks)
-            out = self.hook("session-start", session_id="s9")
-        finally:
-            os.environ.pop("NSIT_IDLE_SESSIONS")
-            os.environ.pop("NSIT_IDLE_DAYS")
-            importlib.reload(nsit.session)
-            importlib.reload(hooks)
-        self.assertIn("never came up", context(out))
-        self.assertIn("Keep invoices in UTC", context(out))
-        self.assertNotIn("Use pnpm", context(out).split("never came up")[1])
-
-
 FAKE_CLAUDE = r"""#!/usr/bin/env python3
 # Stands in for `claude -p` in tests: uses pnpm only when the project's CLAUDE.md says so.
 import json, os

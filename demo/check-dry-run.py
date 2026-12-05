@@ -99,8 +99,6 @@ def main(out):
     check("2:20 clean", "history shows replaced and ended rules", "replaced by a newer rule" in lst and "end condition" in lst)
     rp = read(f("replay.txt"))
     check("2:35 extensions", "replay ran and gave a verdict", re.search(r"Without the rule: \[\d+\]", rp), rp[-200:])
-    check("2:35 extensions", "never-used rule flagged", "Never came up" in read(f("idle.txt")) and "British" in read(f("idle.txt")),
-          read(f("idle.txt"))[:200])
     check("2:50 where", "no secret kept", "no secret kept" in read(f("secret.txt")), read(f("secret.txt"))[:100])
     for scene, what, ok, seen in checks:
         print("  %s  [%s] %s%s" % ("PASS" if ok else "FAIL", scene, what, (": " + str(seen)[:200]) if seen and not ok else ""))

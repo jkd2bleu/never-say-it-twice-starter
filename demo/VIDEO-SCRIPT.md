@@ -1,6 +1,6 @@
 # Demo video script (target 2:45, limit 3:00)
 
-What the brief asks for: up to 3 minutes, screen recording only, on a project of your own. Show something being caught, what the plugin kept, and where it went. Show each extension too (extensions break ties).
+What the brief asks for: up to 3 minutes, screen recording only, on a project of your own. Show something being caught, what the plugin kept, and where it went. Show each extension too (extensions break ties): fixes suggested for stale lines, duplicate lines merged, failures turned into instructions, a rule backed by a check, and replay.
 
 The project is `bookshelf`, built by `demo/make-sample-project.sh`. It's our own code, with no client code.
 
@@ -11,12 +11,6 @@ The project is `bookshelf`, built by `demo/make-sample-project.sh`. It's our own
    SAMPLE_USER="Your Name" demo/make-sample-project.sh ~/bookshelf-demo
    ```
    `SAMPLE_USER` is the name the rules will say "said by". Use yours or keep the default "Sam Rivera".
-   Then add one old rule from a colleague that nothing in the video touches, so the "never came up" extension has something to find at the end:
-   ```bash
-   cd ~/bookshelf-demo && <this repo>/solution/bin/nsit add --text "Use British spelling in user-facing text" \
-     --why "the shop sells in the UK" --by "Maria" --quote "we're a UK shop, so colour not color"
-   git add -A && git commit -qm "Team rules" && cd -
-   ```
 2. **Screen layout.** Use two terminal panes side by side and a large font (16–18 pt).
    - **Left, Claude:** `./try-plugin ~/bookshelf-demo`, started from this repo.
    - **Right, a shell in the project:** `cd ~/bookshelf-demo && export NSIT="<this repo>/solution/bin/nsit" && PS1='$ '`.
@@ -30,7 +24,7 @@ Each scene below gives what to type (**Left** means the Claude pane), what must 
 
 ## 0:00–0:10 · The problem
 
-**On screen:** the left pane, Claude just started on bookshelf, with the status line under the prompt: `never-say-it-twice: 1 rule kept; 3 stale instructions`.
+**On screen:** the left pane, Claude just started on bookshelf, with the status line under the prompt: `never-say-it-twice: 0 rules kept; 3 stale instructions`.
 
 **Say:** "Every Claude Code session starts from zero. never-say-it-twice gives Claude a project memory: it keeps what you agree, with why, where it applies and until when, and it enforces it."
 
@@ -111,7 +105,7 @@ Restart. **Left:** `Start the dev server again and check GET /books/1, then stop
 
 **Say:** "Outdated lines are replaced, not contradicted, and the history keeps why each rule ended."
 
-## 2:35–2:50 · The other extensions, quickly
+## 2:35–2:50 · Replay: does the rule matter? (extension)
 
 **Right:**
 ```bash
@@ -119,13 +113,8 @@ $NSIT replay $($NSIT list | grep -i console | cut -d' ' -f1) --prompt "Add a log
 ```
 This picks the console.log rule's id by itself. It takes about 15 s, so speed it up. **Show:** `Without the rule: [1] attempt(s); with it: [0]. Keep r…`. One run can come out differently; if it says "same outcome", that's honest too, so keep it or redo it.
 
-**Right:**
-```bash
-NSIT_IDLE_SESSIONS=1 NSIT_IDLE_DAYS=0 $NSIT check
-```
-**Show:** `Never came up: r1 "Use British spelling in user-facing text" (not once in N sessions…)`, Maria's old rule.
 
-**Say:** "It can replay a moment with and without a rule to prove the rule matters, and it flags rules that never come up."
+**Say:** "It can replay a moment with and without a rule, to check the rule actually changes what Claude does."
 
 ## 2:50–3:00 · Where it all went, and install
 

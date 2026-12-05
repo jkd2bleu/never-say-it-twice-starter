@@ -75,7 +75,7 @@ All in the project you use it on. Nothing is written anywhere else.
 | `.claude/rules/nsit-*.md` | Rules for some folders, with a `paths:` list. | Yes |
 | `.claude/never-say-it-twice/rules.json` | The store: every rule (active and retired) with its why, source, scope, end condition, block and history, plus a short event log. The Markdown above is generated from it. | Yes, so the team shares it |
 | `.claude/never-say-it-twice/moments.md` | Rules for certain tasks, shown by the hooks when the task comes up. | Yes |
-| `.claude/never-say-it-twice/state/` | Scratch state per session (failed commands, rules already shown), deleted after two days, and `usage.json` (how often each rule came up, to find rules that never matter). A `.gitignore` next to it keeps it out of git. | No (ignored) |
+| `.claude/never-say-it-twice/state/` | Scratch state per session (failed commands, rules already shown). Deleted after two days. A `.gitignore` next to it keeps it out of git. | No (ignored) |
 
 **Secrets are never kept.** Everything passes through a masker before it is written: values found in the project's `.env` files, secret-looking environment variables, known key formats (Anthropic, OpenAI, GitHub, AWS, Stripe, Slack, npm, JWTs, private keys), `password=`-style assignments, credentials in URLs, bearer tokens and long random strings. They become `[redacted]`. Command errors kept for a session are masked and cut short too.
 
@@ -99,7 +99,7 @@ nsit replace r4 --text "Use date-fns, not dayjs" --why "moved in 2.0"   # keeps 
 nsit block r3 --content 'console\.log\(' --instead "debug() from src/lib/log.js"
 nsit retire r2 --reason "the freeze ended"
 nsit list [--all]        # --all includes retired rules and why they ended
-nsit check [--apply]     # end conditions, stale or duplicated instructions, rules that never came up
+nsit check [--apply]     # end conditions, stale or duplicated instructions
 nsit replay r3 --prompt "Add logging to getBook" [--runs 2] [--apply]   # with vs without the rule (claude -p)
 nsit render              # rewrite the instruction files from the store
 ```
@@ -135,7 +135,6 @@ Beyond the six jobs:
 - **Turn a command that keeps failing into an instruction:** failures that reveal the project's setup become rules with the error as their reason, and can block the failing command with what to run instead.
 - **Stale instructions with a fix:** a moved file comes with where it went, a renamed script with the closest existing one.
 - **Duplicate hand-written lines** are found and merged, not only the plugin's own.
-- **Retire instructions that never matter:** the hooks note each time a rule comes up (its folder is touched, its task is mentioned, it blocks something, or its words appear in a prompt or command). A rule that never came up in 15 sessions and 14 days is proposed for retirement at session start (`NSIT_IDLE_SESSIONS`, `NSIT_IDLE_DAYS` change the thresholds).
 - **Replay a corrected moment with and without an instruction:** `nsit replay <id> --prompt "<a task that tempts the mistake>"` runs the task in a copy without the rule and a copy with it (its block turned off, so only the words are measured) and counts attempts at what the rule forbids. If the outcome is the same, the rule may not be needed (`--apply` retires it); if it changes, the result is kept on the rule as evidence.
 
 ## Limits
@@ -148,9 +147,9 @@ Beyond the six jobs:
 
 ## How it was tested
 
-- **Unit tests:** 50, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules and replay (`python3 -m unittest discover -s solution/tests`).
+- **Unit tests:** 49, for the store, rendering, end conditions, stale checks, secret masking, hooks, hand-written rules and replay (`python3 -m unittest discover -s solution/tests`).
 - **Scenario runs:** `demo/run-scenarios.sh` plays 11 fresh sessions (only this plugin loaded, like `./try-plugin`) on the bookshelf sample project and `demo/check-run.py` scores 18 checks across the six jobs. Three runs in parallel passed 53 of 54 checks; the miss (recalling a folder-only rule when asked "what rules do we have?") was fixed. The latest full run passed 18 of 18.
-- **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 21 things the video shows. All 21 passed.
+- **The demo, played for real:** `demo/dry-run.sh` plays every scene of the video script as real sessions (one step with no Bash pre-approved, to prove the plugin's own command needs no approval) and checks 20 things the video shows. All 20 passed.
 - **A real project:** a copy of [psf/requests](https://github.com/psf/requests) with a team `CLAUDE.md` holding three stale lines and two hand-written prohibitions. In five sessions the stale lines were found (with `session.py` → `sessions.py` suggested) and fixed, a "never `print()` in `src/requests/`" decision was kept for that folder with a block, an edit to the protected `packages.py` was blocked by the hand-written line, the next session used the logger, and recall listed both kinds of rules.
 
 ## Claude Code configuration used to build it

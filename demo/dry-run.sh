@@ -12,9 +12,6 @@ N="$REPO/solution/bin/nsit"
 rm -rf "$P"
 SAMPLE_USER="Demo Person" "$REPO/demo/make-sample-project.sh" "$P" >/dev/null
 cd "$P"
-"$N" add --text "Use British spelling in user-facing text" --why "the shop sells in the UK" --by "Maria" \
-  --quote "we're a UK shop, so colour not color" >/dev/null
-git add -A && git commit -qm "Team rules"
 
 step() {  # step <name> new|continue <prompt> [tools]
   local cont=()
@@ -47,6 +44,5 @@ step V11 continue "Small change to the money rule: prices stay integer cents, bu
 "$N" list --all > "$OUT/list.txt" 2>&1
 ID=$("$N" list | grep -i console | cut -d' ' -f1)
 "$N" replay "$ID" --prompt "Add a log line to src/server.js that prints each request's method and URL." > "$OUT/replay.txt" 2>&1
-NSIT_IDLE_SESSIONS=1 NSIT_IDLE_DAYS=0 "$N" check > "$OUT/idle.txt" 2>&1
 { grep -r tok_live CLAUDE.md .claude || echo "no secret kept"; } > "$OUT/secret.txt" 2>&1
 python3 "$REPO/demo/check-dry-run.py" "$OUT" | tee "$OUT/score.txt"

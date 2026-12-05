@@ -8,7 +8,7 @@
   nsit retire r3 --reason "..."
   nsit block r3 [--bash "regex"] [--path "glob"]   block what breaks it, from now on
   nsit list [--all] [--json]
-  nsit check [--apply]                   end conditions, stale or duplicated instructions, unused rules
+  nsit check [--apply]                   end conditions, stale or duplicated instructions
   nsit replay r3 --prompt "..." [--runs 2] [--apply]   with vs without the rule (runs claude -p: your usage)
   nsit render                            rewrite CLAUDE.md section and .claude/rules/nsit-*.md
 """
@@ -223,9 +223,6 @@ def cmd_check(args, store):
         print("%s %s: %s (%s)" % ("Retired" if args.apply else "Expired", r["id"], r["text"], detail))
     for r in unsure:
         print("Check by hand: %s ends when %s" % (r["id"], render.until_text(r["until"])))
-    from .session import Usage
-    for r, n in Usage(store.root).idle(store.active()):
-        print("Never came up: %s \"%s\" (not once in %d sessions; retire it if it no longer matters)" % (r["id"], r["text"], n))
     for p in problems:
         print("Stale? %s: %s%s" % (p["where"], p["problem"], (" — " + p["hint"]) if p.get("hint") else ""))
     if not (expired or unsure or problems):

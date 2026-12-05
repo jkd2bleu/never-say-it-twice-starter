@@ -21,7 +21,7 @@ from . import conditions, render, written
 from .stale import handwritten_lines, instruction_files, prompt_problems
 from .cli import run_checks
 from .redact import Redactor
-from .session import Session, Usage, cleanup, ensure_ignored
+from .session import Session, cleanup, ensure_ignored
 from .store import Store, now_iso, project_root
 
 PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -81,24 +81,6 @@ def _stems(text):
     return out
 
 
-def related_rules(store, text, need=2):
-    """Active rules whose words show up in a prompt or a command: the rule came up."""
-    words = _stems(text)
-    out = []
-    for r in store.active():
-        stems = _stems(r["text"] + " " + " ".join(r.get("paths") or []))
-        if len(stems & words) >= min(need, len(stems)):
-            out.append(r)
-    return out
-
-
-def note_seen(root, ids):
-    if ids:
-        u = Usage(root)
-        u.seen(ids)
-        u.save()
-
-
 def moment_rules(store, text):
     """Active rules for a task or moment that the text is about."""
     words = _stems(text)
@@ -155,18 +137,6 @@ def session_start(data):
             parts.append("  - %s: %s%s" % (p["where"], p["problem"], ("; " + p["hint"]) if p.get("hint") else ""))
         notes.append("%d stale instruction%s" % (len(problems), "" if len(problems) == 1 else "s"))
     active = store.active()
-    usage = Usage(root)
-    usage.new_session([r["id"] for r in active])
-    idle = usage.idle(active)
-    if active or os.path.exists(usage.path):
-        usage.save()
-    if idle:
-        parts.append("Rules that never came up in %s: ask the person, in one line at a good moment, whether they still "
-                     "matter; if not, `retire <id> --reason \"never came up\"`:" % (
-                         "the last sessions" if len(idle) > 1 else "%d sessions" % idle[0][1]))
-        for r, n in idle:
-            parts.append("  - %s (not once in %d sessions)" % (short(r), n))
-        notes.append("%d rule%s never used" % (len(idle), "" if len(idle) == 1 else "s"))
     msg = "never-say-it-twice: %d rule%s kept" % (len(active), "" if len(active) == 1 else "s")
     if notes:
         msg += "; " + ", ".join(notes)
@@ -237,7 +207,6 @@ def user_prompt(data):
                               (r.get("source") or {}).get("by") or "the user", (r.get("source") or {}).get("on", "?"))
                           for r in store.active()))
     hits = moment_rules(store, prompt)
-    note_seen(root, [r["id"] for r in related_rules(store, prompt)] + [r["id"] for r in hits])
     if hits:
         sess = Session(root, data.get("session_id"))
         new = sess.not_shown([r["id"] for r in hits])
@@ -438,12 +407,6 @@ def pre_tool(data):
     broken = breaks(store, tool, inp, touched)
     if broken and expire_now(store, broken):
         broken = [r for r in broken if r.get("status") == "active"]
-    came_up = [r["id"] for r in broken]
-    came_up += [r["id"] for r in store.active() if r.get("paths")
-                and any(P.matches(g, t) for g in r["paths"] for t in touched)]
-    if tool == "Bash":
-        came_up += [r["id"] for r in related_rules(store, inp.get("command", ""), need=1)]
-    note_seen(root, sorted(set(came_up)))
     blocking = [r for r in broken if r["enforce"].get("mode") == "block" or r["enforce"].get("breaks", 0) >= 1]
     if blocking:
         for r in blocking:
