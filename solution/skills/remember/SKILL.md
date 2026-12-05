@@ -26,7 +26,7 @@ The command is `${CLAUDE_PLUGIN_ROOT}/bin/nsit` (the session start note shows th
 | `--when` | When it only applies to one kind of task: `"writing a database migration"`. These rules stay out of `CLAUDE.md`; a hook shows them when a prompt or command is about that task. |
 | `--until` | When it ends: `merged:<branch>`, `release:<version>`, `tag:<tag>`, `date:YYYY-MM-DD`, `gone:<path>`, `exists:<path>`, or plain text if none fits. |
 | `--topic` | A short key (`package-manager`, `date-library`): a later rule with the same topic and scope replaces this one. |
-| `--kind` | `user` (they said it, default), `failure` (learned from something that failed), `claude` (you proposed it and they agreed). |
+| `--kind` | `user` (they said it, default; also when they correct you), `failure` (learned from a command or tool that failed, not from a person), `claude` (you proposed it and they agreed). |
 | `--block-bash` | The rule forbids a command: a regex of it. A hook denies matching commands. |
 | `--block-path` | The rule forbids touching some files ("leave X alone"): their globs. A hook denies edits to them. |
 | `--block-content` | The rule forbids some code in its files (`--paths`): a regex of what may not be added, e.g. `"console\.log\("`. |

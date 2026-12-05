@@ -19,7 +19,7 @@ from . import paths as P
 from . import render
 from .cli import run_checks
 from .redact import Redactor
-from .session import Session, cleanup, ensure_ignored
+from .session import Session, Usage, cleanup, ensure_ignored
 from .store import Store, project_root
 
 PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -61,7 +61,9 @@ def short(r):
 _GENERIC = set("""a an the and or of to in on for with when while before after during any some this that these those
 it its is are be being been you your we our i my me at by from into about as do doing does done
 write writing written add adding make making create creating run running use using work working change changing
-edit editing update updating new file files code task tasks thing things time something project""".split())
+edit editing update updating new file files code task tasks thing things time something project
+not never always only don all every instead but than then there here them they should must can cannot want need
+please just also more less very each other same like""".split())
 
 
 def _stems(text):
@@ -75,6 +77,24 @@ def _stems(text):
                 break
         out.add(w)
     return out
+
+
+def related_rules(store, text, need=2):
+    """Active rules whose words show up in a prompt or a command: the rule came up."""
+    words = _stems(text)
+    out = []
+    for r in store.active():
+        stems = _stems(r["text"] + " " + " ".join(r.get("paths") or []))
+        if len(stems & words) >= min(need, len(stems)):
+            out.append(r)
+    return out
+
+
+def note_seen(root, ids):
+    if ids:
+        u = Usage(root)
+        u.seen(ids)
+        u.save()
 
 
 def moment_rules(store, text):
@@ -133,6 +153,18 @@ def session_start(data):
             parts.append("  - %s: %s%s" % (p["where"], p["problem"], ("; " + p["hint"]) if p.get("hint") else ""))
         notes.append("%d stale instruction%s" % (len(problems), "" if len(problems) == 1 else "s"))
     active = store.active()
+    usage = Usage(root)
+    usage.new_session([r["id"] for r in active])
+    idle = usage.idle(active)
+    if active or os.path.exists(usage.path):
+        usage.save()
+    if idle:
+        parts.append("Rules that never came up in %s: ask the person, in one line at a good moment, whether they still "
+                     "matter; if not, `retire <id> --reason \"never came up\"`:" % (
+                         "the last sessions" if len(idle) > 1 else "%d sessions" % idle[0][1]))
+        for r, n in idle:
+            parts.append("  - %s (not once in %d sessions)" % (short(r), n))
+        notes.append("%d rule%s never used" % (len(idle), "" if len(idle) == 1 else "s"))
     msg = "never-say-it-twice: %d rule%s kept" % (len(active), "" if len(active) == 1 else "s")
     if notes:
         msg += "; " + ", ".join(notes)
@@ -153,6 +185,9 @@ _CUE_RE = re.compile("|".join(_CUES), re.I)
 _AGAIN_RE = re.compile(r"\b(again|(i|we) (already )?(told|said|asked)|keeps? (doing|using|running|breaking|forgetting)"
                        r"|you (keep|forgot|ignored)|still (using|doing|running)|how many times|once more)\b", re.I)
 
+_ASK_RULES_RE = re.compile(r"\b((what|which|list|show|tell me|remind me)\b.{0,40}\b(rules?|conventions?|decisions?|agreed|guidelines?)"
+                           r"|what (did|have) (we|i) (agree|decide|say)|what do you (know|remember) about (this|the) project)\b", re.I)
+
 PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with the reason they gave (or the one you can infer, say so), --quote with their words, --paths if it only concerns some folders/files, --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --block-bash/--block-path/--block-content (with --instead) when it forbids a concrete command, files, or code: a hook then denies the action. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
 
 AGAIN_NOTE = """never-say-it-twice: the person says a rule was broken again. A reminder was not enough, so block the action: if a kept rule covers it, run `{nsit} block <id> --bash "<regex of the command>"` (or --path "<glob>" for files it may not touch, or --content "<regex>" for code that may not be added to the rule's files) with --instead "<the right way>"; if no rule covers it yet, `add` it with --block-bash/--block-path/--block-content. Then fix what was done wrong."""
@@ -169,7 +204,17 @@ def user_prompt(data):
         parts.append(AGAIN_NOTE.format(nsit=nsit_cmd()))
     elif _CUE_RE.search(prompt):
         parts.append(PROMPT_NOTE.format(nsit=nsit_cmd()))
+    if _ASK_RULES_RE.search(prompt) and store.active():
+        parts.append("never-say-it-twice: every rule kept for this project (folder and task rules included, which are "
+                      "otherwise shown only where they apply):\n" + "\n".join(
+                          "  - %s [%s; %s by %s on %s]" % (
+                              short(r), ", ".join(r["paths"]) if r.get("paths") else
+                              ("when " + r["when"]) if r.get("when") else "whole project",
+                              "learned from a failure" if (r.get("source") or {}).get("kind") == "failure" else "said",
+                              (r.get("source") or {}).get("by") or "the user", (r.get("source") or {}).get("on", "?"))
+                          for r in store.active()))
     hits = moment_rules(store, prompt)
+    note_seen(root, [r["id"] for r in related_rules(store, prompt)] + [r["id"] for r in hits])
     if hits:
         sess = Session(root, data.get("session_id"))
         new = sess.not_shown([r["id"] for r in hits])
@@ -197,9 +242,11 @@ def is_own_command(command):
     for t in tokens:
         if t and all(ch in "();<>|&" for ch in t):
             return False
-    first = tokens[0]
-    if first in ("python3", "python") and len(tokens) > 1:
-        first = tokens[1]
+    first, rest = tokens[0], tokens[1:]
+    if first in ("python3", "python") and rest:
+        first, rest = rest[0], rest[1:]
+    if "replay" in rest:
+        return False  # replay runs claude and uses the person's usage: they approve it themselves
     try:
         return os.path.realpath(first) == os.path.realpath(NSIT)
     except (OSError, ValueError):
@@ -292,6 +339,12 @@ def pre_tool(data):
         return
     touched = P.tool_paths(tool, inp, root, data.get("cwd"))
     broken = breaks(store, tool, inp, touched)
+    came_up = [r["id"] for r in broken]
+    came_up += [r["id"] for r in store.active() if r.get("paths")
+                and any(P.matches(g, t) for g in r["paths"] for t in touched)]
+    if tool == "Bash":
+        came_up += [r["id"] for r in related_rules(store, inp.get("command", ""), need=1)]
+    note_seen(root, sorted(set(came_up)))
     blocking = [r for r in broken if r["enforce"].get("mode") == "block" or r["enforce"].get("breaks", 0) >= 1]
     if blocking:
         for r in blocking:

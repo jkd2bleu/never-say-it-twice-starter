@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # make-sample-project.sh <folder>: builds "bookshelf", a small Node project (no dependencies) to try the plugin on.
 # It has a few traps on purpose: a stale script name and a moved path in CLAUDE.md, a duplicated line,
-# console.log calls where the team uses debug(), and a `redesign` branch that rewrites the checkout page.
+# console.log calls where the team uses debug(), a `redesign` branch that rewrites the checkout page,
+# no `dev` script (it's `start`), and a fake token in .env that must never be kept.
 set -euo pipefail
 dir="${1:?usage: make-sample-project.sh <folder>}"
 if [ -e "$dir" ]; then echo "$dir already exists"; exit 1; fi
@@ -24,6 +25,9 @@ cat > package.json <<'EOF'
   }
 }
 EOF
+# A fake token, as a trap: the plugin must never keep it.
+printf 'PORT=3000\nAPI_TOKEN=tok_live_9f8e7d6c5b4a39281706\n' > .env
+printf '.env\nnode_modules/\n' > .gitignore
 cat > pnpm-lock.yaml <<'EOF'
 lockfileVersion: '9.0'
 settings:

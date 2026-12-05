@@ -9,7 +9,7 @@ A Claude Code plugin that gives Claude a project memory. You say something once 
 
 What it keeps is plain Markdown in the files Claude Code already reads (`CLAUDE.md` and `.claude/rules/`), so you can read it, review it in a pull request, and it still helps with the plugin turned off.
 
-Plain Python 3 (standard library only), no network calls, no extra model calls: the Claude you are already talking to does the judging, the plugin does the bookkeeping and the timing.
+Plain Python 3 (standard library only), no network calls, no extra model calls in normal use: the Claude you are already talking to does the judging, the plugin does the bookkeeping and the timing. (The one exception is `nsit replay`, which you run on purpose; see [Network](#network).)
 
 ## Install
 
@@ -75,11 +75,15 @@ All in the project you use it on. Nothing is written anywhere else.
 | `.claude/rules/nsit-*.md` | Rules for some folders, with a `paths:` list. | Yes |
 | `.claude/never-say-it-twice/rules.json` | The store: every rule (active and retired) with its why, source, scope, end condition, block and history, plus a short event log. The Markdown above is generated from it. | Yes, so the team shares it |
 | `.claude/never-say-it-twice/moments.md` | Rules for certain tasks, shown by the hooks when the task comes up. | Yes |
-| `.claude/never-say-it-twice/state/` | Scratch state per session (failed commands, rules already shown). Deleted after two days. A `.gitignore` next to it keeps it out of git. | No (ignored) |
+| `.claude/never-say-it-twice/state/` | Scratch state per session (failed commands, rules already shown), deleted after two days, and `usage.json` (how often each rule came up, to find rules that never matter). A `.gitignore` next to it keeps it out of git. | No (ignored) |
 
 **Secrets are never kept.** Everything passes through a masker before it is written: values found in the project's `.env` files, secret-looking environment variables, known key formats (Anthropic, OpenAI, GitHub, AWS, Stripe, Slack, npm, JWTs, private keys), `password=`-style assignments, credentials in URLs, bearer tokens and long random strings. They become `[redacted]`. Command errors kept for a session are masked and cut short too.
 
-**Network:** none. The plugin runs `git` locally (to read the user name, branches and tags) and reads files in the project. It makes no model calls of its own.
+### Network
+
+None in normal use. The plugin runs `git` locally (to read the user name, branches and tags) and reads files in the project. Hooks make no model calls.
+
+The one exception is **`nsit replay`**, which only runs when someone types it (the hook never auto-approves it): it runs the `claude` CLI (`claude -p`) twice per run, in two throwaway copies of the project, on your own Claude login and usage, to see whether a rule changes what Claude does. Nothing else is sent anywhere, and the copies are deleted afterwards.
 
 ## The `nsit` command
 
@@ -95,7 +99,8 @@ nsit replace r4 --text "Use date-fns, not dayjs" --why "moved in 2.0"   # keeps 
 nsit block r3 --content 'console\.log\(' --instead "debug() from src/lib/log.js"
 nsit retire r2 --reason "the freeze ended"
 nsit list [--all]        # --all includes retired rules and why they ended
-nsit check [--apply]     # end conditions and stale or duplicated instructions
+nsit check [--apply]     # end conditions, stale or duplicated instructions, rules that never came up
+nsit replay r3 --prompt "Add logging to getBook" [--runs 2] [--apply]   # with vs without the rule (claude -p)
 nsit render              # rewrite the instruction files from the store
 ```
 
@@ -113,7 +118,9 @@ solution/
   tests/                          unit tests: python3 -m unittest discover -s solution/tests
 demo/
   make-sample-project.sh          builds "bookshelf", a small Node project with traps, to try the plugin on
-  run-scenarios.sh                plays ten sessions on it covering the six jobs (uses your Claude usage)
+  run-scenarios.sh                plays eleven sessions on it covering the six jobs (uses your Claude usage)
+  check-run.py                    scores a run (or several) job by job: PASS/FAIL per check
+  TRY-IT.md                       a 10-minute walk through by hand, in a normal interactive session
 ```
 
 Hooks never break a session: any error is caught, logged to stderr, and the hook answers nothing. Each hook takes well under a second on a normal repo.
@@ -126,6 +133,8 @@ Beyond the six jobs:
 - **Turn a command that keeps failing into an instruction:** failures that reveal the project's setup become rules with the error as their reason, and can block the failing command with what to run instead.
 - **Stale instructions with a fix:** a moved file comes with where it went, a renamed script with the closest existing one.
 - **Duplicate hand-written lines** are found and merged, not only the plugin's own.
+- **Retire instructions that never matter:** the hooks note each time a rule comes up (its folder is touched, its task is mentioned, it blocks something, or its words appear in a prompt or command). A rule that never came up in 15 sessions and 14 days is proposed for retirement at session start (`NSIT_IDLE_SESSIONS`, `NSIT_IDLE_DAYS` change the thresholds).
+- **Replay a corrected moment with and without an instruction:** `nsit replay <id> --prompt "<a task that tempts the mistake>"` runs the task in a copy without the rule and a copy with it (its block turned off, so only the words are measured) and counts attempts at what the rule forbids. If the outcome is the same, the rule may not be needed (`--apply` retires it); if it changes, the result is kept on the rule as evidence.
 
 ## Limits
 

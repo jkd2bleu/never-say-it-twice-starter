@@ -8,7 +8,8 @@
   nsit retire r3 --reason "..."
   nsit block r3 [--bash "regex"] [--path "glob"]   block what breaks it, from now on
   nsit list [--all] [--json]
-  nsit check [--apply]                   end conditions and stale instructions
+  nsit check [--apply]                   end conditions, stale or duplicated instructions, unused rules
+  nsit replay r3 --prompt "..." [--runs 2] [--apply]   with vs without the rule (runs claude -p: your usage)
   nsit render                            rewrite CLAUDE.md section and .claude/rules/nsit-*.md
 """
 import argparse
@@ -153,6 +154,34 @@ def cmd_block(args, store, clean):
     return 0
 
 
+def cmd_replay(args, store):
+    from . import replay
+    r = store.get(args.id)
+    if r is None or r.get("status") != "active":
+        print("No active rule %s." % args.id)
+        return 1
+    if not r.get("enforce"):
+        print("Replay measures attempts at what the rule forbids, so the rule needs a block pattern first: "
+              "`nsit block %s --bash/--path/--content ...`." % r["id"])
+        return 1
+    print("Replaying %d time(s) without and with %s; this runs claude -p %d times on your usage..." % (
+        args.runs, r["id"], 2 * args.runs))
+    res = replay.replay(store, r, args.prompt, runs=args.runs, model=args.model, max_turns=args.max_turns)
+    r.setdefault("replays", []).append(res)
+    store.log("replayed", rule=r["id"], verdict=res["verdict"])
+    print("Without the rule: %s attempt(s); with it: %s." % (res["without"], res["with"]))
+    if res["verdict"] == "no-change" and args.apply:
+        store.retire(r, "replay showed the same outcome without it (%s)" % res["prompt"][:80])
+        print("Retired %s: %s." % (r["id"], res["why"]))
+    elif res["verdict"] == "no-change":
+        print("%s. It may not be needed: retire it with `nsit retire %s`, or rerun with --apply." % (res["why"], r["id"]))
+    else:
+        print("Keep %s: %s." % (r["id"], res["why"]))
+    store.save()
+    render.render(store)
+    return 0
+
+
 def cmd_list(args, store):
     rules = store.rules if args.all else store.active()
     if args.json:
@@ -194,6 +223,9 @@ def cmd_check(args, store):
         print("%s %s: %s (%s)" % ("Retired" if args.apply else "Expired", r["id"], r["text"], detail))
     for r in unsure:
         print("Check by hand: %s ends when %s" % (r["id"], render.until_text(r["until"])))
+    from .session import Usage
+    for r, n in Usage(store.root).idle(store.active()):
+        print("Never came up: %s \"%s\" (not once in %d sessions; retire it if it no longer matters)" % (r["id"], r["text"], n))
     for p in problems:
         print("Stale? %s: %s%s" % (p["where"], p["problem"], (" — " + p["hint"]) if p.get("hint") else ""))
     if not (expired or unsure or problems):
@@ -242,6 +274,13 @@ def main(argv=None):
     p.add_argument("--content", help="regex of code that may not be added to the rule's files")
     p.add_argument("--instead", help="what to do instead")
     p.add_argument("--reason", default="", help="why it is blocked now, e.g. 'broken again on 2026-12-06'")
+    p = sub.add_parser("replay", help="run a moment with and without a rule (claude -p, uses your usage); keep it only if it changes the outcome")
+    p.add_argument("id")
+    p.add_argument("--prompt", required=True, help="a task that would tempt the mistake the rule prevents")
+    p.add_argument("--runs", type=int, default=1, help="runs per side (default 1)")
+    p.add_argument("--model", default="sonnet")
+    p.add_argument("--max-turns", type=int, default=20)
+    p.add_argument("--apply", action="store_true", help="retire the rule when the outcome is the same without it")
     p = sub.add_parser("list", help="show the rules")
     p.add_argument("--all", action="store_true", help="include retired rules")
     p.add_argument("--json", action="store_true")
@@ -268,6 +307,8 @@ def main(argv=None):
         return cmd_retire(args, store, clean)
     if args.cmd == "block":
         return cmd_block(args, store, clean)
+    if args.cmd == "replay":
+        return cmd_replay(args, store)
     if args.cmd == "list":
         return cmd_list(args, store)
     if args.cmd == "check":

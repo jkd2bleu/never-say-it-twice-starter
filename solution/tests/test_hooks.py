@@ -116,6 +116,14 @@ class ScopeTests(HookProject):
         by_bash = self.bash("sed -n 1p src/api/handler.ts", session_id="s2")
         self.assertIn("Result objects", context(by_bash))
 
+    def test_asking_about_rules_lists_all_of_them(self):
+        self.nsit("add", "--text", "Return Result objects", "--why", "consistency", "--paths", "src/api/**")
+        self.nsit("add", "--text", "Use pnpm", "--why", "lockfile")
+        out = context(self.hook("user-prompt", prompt="List the project rules you know, with reasons"))
+        self.assertIn("Return Result objects", out)
+        self.assertIn("src/api/**", out)
+        self.assertNotIn("Return Result", context(self.hook("user-prompt", prompt="Fix the navbar colour")))
+
     def test_moment_rule_out_of_claude_md_and_shown_when_relevant(self):
         self.write("CLAUDE.md", "# Mine\n")
         self.nsit("add", "--text", "Every migration needs a down step", "--why", "rollbacks",
@@ -124,6 +132,77 @@ class ScopeTests(HookProject):
         self.assertIn("down step", self.read(".claude/never-say-it-twice/moments.md"))
         self.assertNotIn("down step", context(self.hook("user-prompt", prompt="Fix the navbar colour")))
         self.assertIn("down step", context(self.hook("user-prompt", prompt="Add a migration for the users table")))
+
+
+class UsageTests(HookProject):
+    def test_rule_that_never_comes_up_is_proposed_for_retirement(self):
+        from nsit.session import Usage
+        self.nsit("add", "--text", "Use pnpm, not npm", "--why", "lockfile")
+        self.nsit("add", "--text", "Keep invoices in UTC", "--why", "audits")
+        for i in range(3):
+            self.hook("session-start", session_id="s%d" % i)
+        self.bash("pnpm install")  # the pnpm rule comes up; the invoice rule never does
+        idle = Usage(self.root).idle(Store(self.root).active(), sessions=2, days=0)
+        self.assertEqual([r["id"] for r, n in idle], ["r2"])
+        os.environ["NSIT_IDLE_SESSIONS"] = "2"
+        os.environ["NSIT_IDLE_DAYS"] = "0"
+        try:
+            import importlib
+            import nsit.session
+            importlib.reload(nsit.session)
+            importlib.reload(hooks)
+            out = self.hook("session-start", session_id="s9")
+        finally:
+            os.environ.pop("NSIT_IDLE_SESSIONS")
+            os.environ.pop("NSIT_IDLE_DAYS")
+            importlib.reload(nsit.session)
+            importlib.reload(hooks)
+        self.assertIn("never came up", context(out))
+        self.assertIn("Keep invoices in UTC", context(out))
+        self.assertNotIn("Use pnpm", context(out).split("never came up")[1])
+
+
+FAKE_CLAUDE = r"""#!/usr/bin/env python3
+# Stands in for `claude -p` in tests: uses pnpm only when the project's CLAUDE.md says so.
+import json, os
+says = "pnpm" in open("CLAUDE.md").read() if os.path.exists("CLAUDE.md") else False
+cmd = "pnpm add left-pad" if says else "npm install left-pad"
+print(json.dumps({"type": "assistant", "message": {"content": [
+    {"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}}))
+"""
+
+
+class ReplayTests(HookProject):
+    def setUp(self):
+        super().setUp()
+        self.fake = os.path.join(self.root, "..", os.path.basename(self.root) + "-fake-claude")
+        with open(self.fake, "w") as fh:
+            fh.write(FAKE_CLAUDE)
+        os.chmod(self.fake, 0o755)
+        os.environ["NSIT_CLAUDE"] = self.fake
+
+    def tearDown(self):
+        os.environ.pop("NSIT_CLAUDE", None)
+        os.remove(self.fake)
+        super().tearDown()
+
+    def test_rule_that_changes_the_outcome_is_kept(self):
+        self.nsit("add", "--text", "Use pnpm, not npm", "--why", "lockfile", "--block-bash", r"^npm (i|install)\b")
+        code, out = self.nsit("replay", "r1", "--prompt", "add left-pad")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Keep r1", out)
+        r = Store(self.root).get("r1")
+        self.assertEqual(r["replays"][0]["without"], [1])
+        self.assertEqual(r["replays"][0]["with"], [0])
+
+    def test_rule_that_changes_nothing_can_be_retired(self):
+        self.nsit("add", "--text", "Don't run yarn", "--why", "x", "--block-bash", r"^yarn\b")
+        _, out = self.nsit("replay", "r1", "--prompt", "add left-pad", "--apply")
+        self.assertIn("Retired r1", out)
+        self.assertEqual(Store(self.root).get("r1")["status"], "retired")
+
+    def test_replay_is_not_auto_approved(self):
+        self.assertFalse(hooks.is_own_command('%s replay r1 --prompt "x"' % hooks.NSIT))
 
 
 class FailureTests(HookProject):
