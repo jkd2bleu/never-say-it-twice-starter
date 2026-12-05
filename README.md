@@ -121,6 +121,7 @@ demo/
   run-scenarios.sh                plays eleven sessions on it covering the six jobs (uses your Claude usage)
   check-run.py                    scores a run (or several) job by job: PASS/FAIL per check
   TRY-IT.md                       a 10-minute walk through by hand, in a normal interactive session
+  VIDEO-SCRIPT.md                 the demo video, scene by scene
 ```
 
 Hooks never break a session: any error is caught, logged to stderr, and the hook answers nothing. Each hook takes well under a second on a normal repo.
