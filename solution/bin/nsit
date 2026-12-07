@@ -1,5 +1,6 @@
 #!/bin/sh
 # nsit: keep the project's rules (why, who, where, until). See `nsit --help`.
-self=$(printf '%s' "$0" | tr '\\' '/')   # Windows: C:\x\bin\launch -> C:/x/bin/launch
+self=$0   # Windows: C:\x\bin\launch -> C:/x/bin/launch (plain sh, no other program needed)
+while :; do case $self in *\\*) self="${self%%\\*}/${self#*\\}" ;; *) break ;; esac; done
 here=${self%/*}; [ "$here" = "$self" ] && here=.
 exec sh "$here/launch" bin/nsit.py "$@"
