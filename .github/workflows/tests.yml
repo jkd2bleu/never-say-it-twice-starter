@@ -19,6 +19,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.9", "3.13"]
+        exclude:
+          - os: ubuntu-latest  # the current Ubuntu runner no longer offers Python 3.9
+            python: "3.9"
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
     defaults:
       run:
         shell: bash  # Git Bash on Windows: the shell Claude Code runs hooks in there
@@ -35,6 +41,12 @@ jobs:
       - name: Unit tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m unittest discover -s solution/tests -v
+        # Failures are also written as annotations, so they can be read without signing in to GitHub.
+        run: |
+          set -o pipefail
+          python -m unittest discover -s solution/tests -v 2>&1 | tee unit.log || {
+            python .github/annotate.py unit.log; exit 1; }
       - name: Hook session through the launcher
-        run: sh demo/smoke.sh solution
+        run: |
+          set -o pipefail
+          sh demo/smoke.sh solution 2>&1 | tee smoke.log || { python .github/annotate.py smoke.log; exit 1; }
