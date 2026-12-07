@@ -16,14 +16,20 @@ from .stale import handwritten_lines
 # Words that make a line a prohibition. A plain "not" is NOT one of them ("not a file in `lib/`" describes):
 # it only counts in "use `A`, not `B`" (see _USE_NOT).
 _NEG = re.compile(r"\b(never|don'?t|do not|must not|mustn'?t|should not|shouldn'?t|avoid|stop|no longer|"
-                  r"instead of|rather than|forbidden|banned|prohibited)\b", re.I)
-_ONE_ONLY = {"instead of", "rather than"}  # "`A` instead of `B`": only the next item is forbidden
-_USE_NOT = re.compile(r"\b(?:use|prefer|run|call)\b[^.;:]*?`[^`]+`[^.;:`]{0,20}?,?\s+not\s+`([^`]+)`", re.I)
-_POSITIVE = re.compile(r"\b(use|prefer|run|instead|rather|but|always)\b", re.I)
-_CLAUSE_END = re.compile(r"[.;:!?](\s|$)|\s[-–—]\s|\bbut\b", re.I)
+                  r"instead of|rather than|forbidden|banned|prohibited|"
+                  # French: "ne/n' ... pas|jamais|plus" (the "ne" starts the prohibition), "jamais", "évitez", "interdit"
+                  r"n(?:e\b|['’])(?=[^.;:]{0,40}\b(?:pas|jamais|plus)\b)|jamais|évite[rz]?|interdite?s?|proscrite?s?|"
+                  r"au lieu de|plutôt que)", re.I)
+_ONE_ONLY = {"instead of", "rather than", "au lieu de", "plutôt que"}  # "`A` instead of `B`": only the next item is forbidden
+_USE_NOT = re.compile(r"\b(?:use|prefer|run|call|utilise\w*|préfère\w*|lance\w*)\b[^.;:]*?`[^`]+`[^.;:`]{0,20}?,?"
+                      r"\s+(?:not|pas|et non|mais pas)\s+`([^`]+)`", re.I)
+_POSITIVE = re.compile(r"\b(use|prefer|run|instead|rather|but|always|utilise\w*|préfère\w*|lance\w*|plutôt|mais|"
+                       r"toujours)\b", re.I)
+_CLAUSE_END = re.compile(r"[.;:!?](\s|$)|\s[-–—]\s|\bbut\b|\bmais\b", re.I)
 # A path is only forbidden when the line says what not to do with it ("don't edit `src/gen/`").
 _EDIT_VERB = re.compile(r"\b(edit|edits|touch|modify|change|changes|write|update|rename|move|delete|remove|"
-                        r"commit|reformat|refactor|hand-edit)\b", re.I)
+                        r"commit|reformat|refactor|hand-edit|modifi\w*|touche\w*|édite\w*|écri[st]\w*|change[rz]?|renomme\w*|"
+                        r"déplace\w*|supprime\w*|efface\w*|commite\w*|reformate\w*|mettre à jour|mets à jour)\b", re.I)
 _CODE = re.compile(r"`([^`\n]+)`")
 _PROGRAMS = {"npm", "pnpm", "yarn", "bun", "npx", "node", "deno", "pip", "pip3", "python", "python3", "pytest", "uv",
              "poetry", "make", "just", "cargo", "go", "docker", "docker-compose", "kubectl", "terraform", "git", "gh",
@@ -67,7 +73,7 @@ def _is_path(item):
     return "/" in item or bool(re.match(r"^[\w.-]+\.[A-Za-z0-9]{1,6}$", item))  # src/gen/, History.md
 
 
-_REASON = re.compile(r"(?:\bbecause\b|\bsince\b|\bso that\b|:\s|;\s|\s[-–—]\s)\s*(.+)$", re.I)
+_REASON = re.compile(r"(?:\bbecause\b|\bsince\b|\bso that\b|\bparce que?\b|\bcar\b|\bpuisque?\b|\bafin de\b|\bpour que\b|:\s|;\s|\s[-–—]\s)\s*(.+)$", re.I)
 
 
 def reason_of(line):
@@ -121,7 +127,8 @@ def command_regex(cmd):
 
 
 _CONDITION = re.compile(r"\b(without|unless|except|only|when|if|before|after|until|outside|while|during|on main|"
-                        r"in production|in prod|in ci)\b", re.I)
+                        r"in production|in prod|in ci|sans|sauf|seulement|uniquement|quand|si|avant|après|jusqu|pendant|hors|"
+                        r"en prod|en production|lorsque|tant que)\b", re.I)
 
 
 def watches(root, lines=None):

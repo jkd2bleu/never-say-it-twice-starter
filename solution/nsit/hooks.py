@@ -98,7 +98,7 @@ Keep them current with this command (run it in Bash as a command of its own, not
   {nsit} replace <id> --text "..."   (when a rule changed: never add a rule that contradicts an old one)
   {nsit} block <id> --bash "<regex>" | --path "<glob>"   (a rule that got broken again: block it instead of reminding)
   {nsit} retire <id> --reason "..."  |  {nsit} list
-Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule. Keep one instruction per rule. If nsit prints a "Reason check", "Scope check", "Source check" or "Text check", act on it at once: fix the reason with the `replace` command it gives: a reason says what goes wrong without the rule. The `remember` skill has the details."""
+Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule. Keep one instruction per rule. Write --text and --why in the language the person writes in (French if they write French). If nsit prints a "Reason check", "Scope check", "Source check" or "Text check", act on it at once: fix the reason with the `replace` command it gives: a reason says what goes wrong without the rule. The `remember` skill has the details."""
 
 
 def session_start(data):
@@ -152,21 +152,41 @@ _CUES = [
     r"\b(because|the reason|since we|so that)\b",
     r"\b(must|should|has to|have to|needs? to|only use|use .{1,30} not)\b",
     r"\b(remember|keep in mind|note that|fyi|heads up)\b",
+    # French (the same kinds of cue)
+    r"\b(ne .{1,30} (pas|jamais|plus)|n['’].{1,30} (pas|jamais|plus)|jamais|toujours|évite[rz]?|arrête[rz]?|au lieu de|"
+    r"plutôt que|désormais|dorénavant|à partir de maintenant|à l['’]avenir|la prochaine fois)\b",
+    r"\b((on|nous) (a|avons) (décidé|choisi|convenu|validé|tranché)|on (utilise|garde|part sur|reste sur)|"
+    r"(c['’]est|ce sera|ça sera) (décidé|acté)|la règle( est)?|convention|notre (façon|manière)|sera en)\b",
+    r"\b(jusqu['’](à|au|aux)|tant que|pour l['’]instant|pour le moment|en attendant|temporaire(ment)?|"
+    r"ne touche (pas|plus)|laisse .{1,40} tranquille|gel(é|ée)?)\b",
+    r"\b(non,|faux|c['’]est pas ça|ce n['’]est pas|pas comme ça|tu as (cassé|oublié|encore)|encore|de nouveau)\b",
+    r"\b(parce que|car|puisque|afin de|pour que|la raison)\b",
+    r"\b(il faut|faut|doit|doivent|devons|dois|on ne doit|utilise .{1,30} pas|seulement|uniquement)\b",
+    r"\b(retiens|souviens-toi|garde en tête|garde (juste )?(ça|cette|en mémoire)|note (bien|que)|pour info)\b",
 ]
 _CUE_RE = re.compile("|".join(_CUES), re.I)
 _AGAIN_RE = re.compile(r"\b(again|(i|we) (already )?(told|said|asked)|keeps? (doing|using|running|breaking|forgetting)"
-                       r"|you (keep|forgot|ignored)|still (using|doing|running)|how many times|once more)\b", re.I)
+                       r"|you (keep|forgot|ignored)|still (using|doing|running)|how many times|once more"
+                       r"|encore une fois|tu as encore|(il|elle|on|claude) a encore|encore (utilisé|fait|oublié|cassé|lancé|ajouté|modifié)|de nouveau|(je|on) (t['’])?(l['’])?(ai|a|avais|avait) (déjà )?(dit|demandé)"
+                       r"|tu (as )?(continues?|recommences?|as oublié|oublies)|combien de fois|toujours en train)\b", re.I)
 
 _ASK_RULES_RE = re.compile(r"\b((what|which|list|show|tell me|remind me)\b.{0,40}\b(rules?|conventions?|decisions?|agreed|guidelines?)"
-                           r"|what (did|have) (we|i) (agree|decide|say)|what do you (know|remember) about (this|the) project)\b", re.I)
+                           r"|what (did|have) (we|i) (agree|decide|say)|what do you (know|remember) about (this|the) project"
+                           r"|(quelles?|liste|montre|rappelle)\b.{0,40}\b(règles?|conventions?|décisions?|convenu)"
+                           r"|qu['’]est-ce qu['’](on|nous) (a|avons) (décidé|convenu|dit)"
+                           r"|que sais-tu (du|de ce) projet)", re.I)
 
 # Stronger cues: a message with one of these very likely sets a rule, so the Stop check follows up on it.
 _STRONG_RE = re.compile(
     r"\b(from now on|going forward|in (the )?future|next time|always|never|don'?t ever|we (decided|agreed|chose)|"
     r"let'?s (always|never|keep)|the rule is|our convention|until|for now|leave .{1,60} alone|don'?t touch|"
-    r"remember( that|:)|keep in mind|instead of|rather than|not .{1,30} anymore)\b", re.I)
+    r"remember( that|:)|keep in mind|instead of|rather than|not .{1,30} anymore|"
+    r"désormais|dorénavant|à partir de maintenant|à l['’]avenir|la prochaine fois|jamais|"
+    r"(on|nous) (a|avons) (décidé|choisi|convenu|validé|tranché)|la règle est|jusqu['’](à|au|aux)|tant que|"
+    r"pour l['’]instant|pour le moment|laisse .{1,60} tranquille|ne touche (pas|plus)|retiens|souviens-toi|"
+    r"garde en tête|au lieu de|plutôt que|ne .{1,30} plus)\b", re.I)
 
-PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction, --why with why the rule exists, i.e. what goes wrong without it (their reason, or the one you infer: say so), not how it came up, --quote with their words, --by "<name>" only if the message itself names another person as the one who decided ("Priya decided..."), --paths only if they name the folders/files it concerns (otherwise it is for the whole project), --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --block-bash/--block-path/--block-content (with --instead) when it forbids a concrete command, files, or code: a hook then denies the action. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
+PROMPT_NOTE = """never-say-it-twice: this message may state a decision, a convention, a correction or a temporary rule. If it does (and it is meant to last beyond this task), record it now with `{nsit} add` before you continue: --text as one short instruction in the language of the message, --why with why the rule exists, i.e. what goes wrong without it (their reason, or the one you infer: say so), not how it came up, --quote with their words, --by "<name>" only if the message itself names another person who decided it, alone or with them ("Priya decided...", "on a décidé avec Paul"), --paths only if they name the folders/files it concerns (otherwise it is for the whole project), --when if it only applies to one kind of task, --until if it ends (merged:<branch>, release:<v>, tag:<t>, date:<YYYY-MM-DD>, gone:<path>), and --block-bash/--block-path/--block-content (with --instead) when it forbids a concrete command, files, or code: a hook then denies the action. If it changes or contradicts an existing rule (see the ids in CLAUDE.md / .claude/rules), use `replace <id>` instead. If it is just a request about the current task, record nothing."""
 
 AGAIN_NOTE = """never-say-it-twice: the person says a rule was broken again. A reminder was not enough, so block the action: if a kept rule covers it, run `{nsit} block <id> --bash "<regex of the command>"` (or --path "<glob>" for files it may not touch, or --content "<regex>" for code that may not be added to the rule's files) with --instead "<the right way>"; if no rule covers it yet, `add` it with --block-bash/--block-path/--block-content. Then fix what was done wrong."""
 

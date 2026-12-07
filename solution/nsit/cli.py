@@ -174,11 +174,13 @@ def _about(failed, rule):
 
 _STOP = set("""the and not use for you are but was all any can has had its our out too why how who now new one two
 that this with from have never always should must dont only when then they them there here into your what will
-please just also more less very each other same like make keep""".split())
+please just also more less very each other same like make keep
+les des une pour avec dans est sur que qui pas plus par aux ces ses son sont mais tout tous elle ils nous vous
+cette faut doit jamais toujours fait faire bien comme""".split())
 
 
 def _meaningful(text):
-    return {w for w in re.findall(r"[a-z0-9_]{3,}", (text or "").lower()) if w not in _STOP}
+    return {w for w in re.findall(r"\w{3,}", (text or "").lower()) if w not in _STOP}
 
 
 def last_prompt(root, max_age=1800):
@@ -221,24 +223,55 @@ def _said(quote, prompt):
 
 _ERRORISH = re.compile(r"cannot find|can'?t find|not found|no such file|missing script|exit code|traceback|"
                        r"\berr(or)?\b[: !]|\bE[A-Z]{4,}\b|failed with|is not recognized|unknown (command|option)|"
-                       r"permission denied|no module named|unterminated|syntax ?error|refused", re.I)
+                       r"permission denied|no module named|unterminated|syntax ?error|refused|"
+                       r"introuvable|aucun fichier ou dossier|commande inconnue|permission refusée|erreur ?:|échec", re.I)
 _OTHER_PERSON = re.compile(r"\b([A-Z][a-z]{2,})(?: (?:and|&) [A-Z][a-z]{2,})? (?:has |have |just )?"
                            r"(decided|said|says|wants|agreed|asked|told|insists|ruled|requires|approved)\b")
+# The same in French: "Paul a décidé", "Paul et Awa ont validé", "selon Paul", "on a décidé avec Paul".
+_OTHER_PERSON_FR = re.compile(r"\b([A-ZÉ][a-zéèêëïîôç]{2,})(?: et [A-ZÉ][a-zéèêëïîôç]{2,})? (?:a |ont |vient de |veut |"
+                              r"voudrait |préfère |exige |insiste )?(décidé|dit|demandé|validé|tranché|choisi|veut|"
+                              r"voudrait|préfère|exige|insiste|refuse|approuvé)\b")
+_WITH_PERSON_FR = re.compile(r"\b(décidé|convenu|validé|tranché|choisi|vu|dit)\b[^.;:]{0,20}?\b(?:avec|par) "
+                             r"([A-ZÉ][a-zéèêëïîôç]{2,})\b|\b(?:[Ss]elon|[Dd]['’]après) ([A-ZÉ][a-zéèêëïîôç]{2,})\b")
+
+
+def _other_person(said):
+    """(name, verb) when the message names someone else as the one who decided, else None."""
+    m = _OTHER_PERSON.search(said) or _OTHER_PERSON_FR.search(said)
+    if m and m.group(1) not in _NOT_NAMES:
+        return m.group(1), m.group(2)
+    m = _WITH_PERSON_FR.search(said)
+    if m:
+        name = m.group(2) or m.group(3)
+        if name not in _NOT_NAMES:
+            return name, m.group(1) or "said"
+    return None
+
+
 _NOT_NAMES = {"The", "This", "That", "They", "You", "Claude", "Heads", "Team", "Today", "Now", "Also", "And", "But",
-              "Someone", "Nobody", "Everyone"}
+              "Someone", "Nobody", "Everyone",
+              "Le", "La", "Les", "Il", "Elle", "Ils", "Elles", "On", "Nous", "Vous", "Tu", "Je", "Ce", "Cela", "Ça",
+              "Quelqu", "Personne", "Tout", "Tous", "Équipe", "Aujourd", "Maintenant", "Mais", "Et", "Aussi", "Lui",
+              "Moi", "Toi", "Client", "Claude"}
 _TASK_CUE = re.compile(r"\b(when(ever)? (we|you|i|someone|adding|writing|creating|running|doing|making|touching)\b"
                        r"[^.,;:]{0,50}|every time (we|you|i)\b[^.,;:]{0,50}|before (we|you) (commit|push|merge|release|"
                        r"deploy|open)\b[^.,;:]{0,40}|for (every|each|any) (new )?(migration|test|release|pr|pull request|"
-                       r"commit|endpoint|component)\b)", re.I)
-_CREDENTIAL = re.compile(r"\b(api[ _-]?tokens?|tokens?|passwords?|secrets?|api[ _-]?keys?|credentials?)\b", re.I)
+                       r"commit|endpoint|component)\b"
+                       r"|\bquand (on|tu|je|quelqu['’]un) (ajoute|écri[st]|crée|lance|fai[st]|touche|modifie|déploie)"
+                       r"[^.,;:]{0,50}|\bà chaque (fois que|nouvelle?|migration|test|release|commit|pr)\b[^.,;:]{0,50}"
+                       r"|\bavant (de|chaque) (commit|pousser|push|merger|déployer|livrer|release)\w*[^.,;:]{0,40}"
+                       r"|\bpour (chaque|toute?) (nouvelle? )?(migration|test|release|pr|commit|endpoint|composant|route)\b)",
+                       re.I)
+_CREDENTIAL = re.compile(r"\b(api[ _-]?tokens?|tokens?|passwords?|secrets?|api[ _-]?keys?|credentials?|"
+                         r"mots? de passe|clés? (d['’])?api|identifiants?|jetons?)\b", re.I)
 
 
 def _mentions(said, globs):
     """Does the person's message name any folder or file word of these globs (src, checkout, api, sql...)?"""
     words = set()
     for g in globs:
-        words |= set(re.findall(r"[a-z0-9_]{3,}", g.lower()))
-    return not words or bool(words & set(re.findall(r"[a-z0-9_]{3,}", (said or "").lower())))
+        words |= set(re.findall(r"\w{3,}", g.lower()))
+    return not words or bool(words & set(re.findall(r"\w{3,}", (said or "").lower())))
 
 
 def source_scope_problems(rule, args, said, base=None):
@@ -246,11 +279,10 @@ def source_scope_problems(rule, args, said, base=None):
     out = []
     kind = (rule.get("source") or {}).get("kind")
     if said and kind == "user" and not args.by:
-        m = _OTHER_PERSON.search(said)
-        if m and m.group(1) not in _NOT_NAMES and normalize_text(m.group(1)) not in normalize_text(
-                rule["source"].get("by") or ""):
-            out.append("Source check (<id>): the message says %s %s this. If the rule is theirs, name them: "
-                       "nsit replace <id> --text \"...\" --by \"%s\"" % (m.group(1), m.group(2), m.group(1)))
+        m = _other_person(said)
+        if m and normalize_text(m[0]) not in normalize_text(rule["source"].get("by") or ""):
+            out.append("Source check (<id>): the message says %s %s this. If the rule is theirs (or decided with "
+                       "them), name them: nsit replace <id> --text \"...\" --by \"%s\"" % (m[0], m[1], m[0]))
     if said and kind == "user" and not rule.get("paths") and not rule.get("when") and not args.everywhere \
             and base is None:
         m = _TASK_CUE.search(said)
@@ -291,17 +323,25 @@ def recent_failures(root, max_age=3 * 3600):
 
 _GENERIC_WORDS = re.compile(r"\b(convention|conventions|consistency|consistent|best practices?|standards?|style|policy|"
                             r"preference|preferred|cleanliness|clean code|readability|good practice|the rule|rules?|"
-                            r"guidelines?|house style|how we do it|our way)\b", re.I)
+                            r"guidelines?|house style|how we do it|our way|cohérence|cohérent|bonnes? pratiques?|norme|"
+                            r"propreté|lisibilité|la règle|règles?|notre façon|comme d['’]habitude)\b", re.I)
 _HISTORY_WHY = re.compile(
     r"\b(was|were|got|has been|had been|kept being|keeps being) (left|used|added|broken|forgotten|missed|ignored)"
     r"\b[^;]{0,80}?\b(again|twice|before|more than once|repeatedly|several times)\b|\b(you|claude|the agent) "
     r"(did|used|left|added|forgot|broke)\b|\b(the (user|person) (said|asked|wants)|as requested|user request|"
-    r"asked for it)\b", re.I)
+    r"asked for it|(a été|ont été|était) (oublié|laissé|cassé|utilisé)\w*\b[^;]{0,80}?\b(encore|deux fois|"
+    r"plusieurs fois|déjà)|(tu|claude) (as|a) (fait|utilisé|laissé|ajouté|oublié|cassé)|comme demandé|"
+    r"l['’]utilisateur (a dit|veut|a demandé))\b", re.I)
 _CONSEQUENCE = re.compile(r"\b(because|so that|otherwise|would|could|causes?|caused|breaks?|fails?|failed|leaks?|risks?|"
                           r"bugs?|conflicts?|slow|faster|safer|costs?|lose|lost|wrong|ends? up|leads? to|prevents?|"
                           r"avoids?|needs?|requires?|can'?t|cannot|won'?t|respects?|hides?|noise|noisy|confus\w*|"
                           r"duplicat\w*|outages?|security|secrets?|crash\w*|corrupt\w*|missing|not present|no longer|"
-                          r"rewrit\w*|overwrit\w*|generated|regenerat\w*)\b", re.I)
+                          r"rewrit\w*|overwrit\w*|generated|regenerat\w*|"
+                          r"parce que|car|sinon|afin|pour que|pour éviter|risque\w*|casse\w*|échou\w*|fuite\w*|"
+                          r"bugs?|conflits?|lent\w*|plus (rapide|sûr|simple)|coût\w*|perd\w*|perte|faux|fausse|"
+                          r"empêche\w*|évite\w*|doi[st]|doivent|nécessite\w*|exige\w*|impossible|ne peut pas|"
+                          r"sécurité|plant\w*|corromp\w*|manqu\w*|écras\w*|génér\w*|doublons?|"
+                          r"transactionnel\w*|cohérence des données|incohéren\w*|double\w*|réécri\w*)\b", re.I)
 
 
 def _clause_kind(clause):
@@ -326,8 +366,9 @@ def reason_problems(rule, old=None, given_why=True):
         return ["it has no reason, and a rule without a why gets broken. Use the person's reason, or the one you infer "
                 "(say \"(inferred)\")."]
     core = re.sub(r"\(earlier reason, from r\d+:.*\)$", "", why).replace("(inferred)", "").strip()
-    rule_words = set(re.findall(r"[a-z0-9_]{3,}", rule["text"].lower()))
-    why_words = set(re.findall(r"[a-z0-9_]{3,}", core.lower())) - {"the", "and", "not", "use", "for", "with", "never"}
+    rule_words = set(re.findall(r"\w{3,}", rule["text"].lower()))
+    why_words = set(re.findall(r"\w{3,}", core.lower())) - {"the", "and", "not", "use", "for", "with", "never",
+                                                                        "les", "des", "pas", "pour", "avec", "jamais"}
     kinds = [k for k in (_clause_kind(c) for c in re.split(r"[;,]|\s[-–—]\s|\.\s", core)) if k]
     if kinds and "reason" not in kinds:
         if "history" in kinds:

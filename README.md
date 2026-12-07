@@ -174,7 +174,7 @@ Beyond the six jobs:
 - Deciding *what* is worth keeping is Claude's call, guided by the hooks and the skill. A rule said in a way the hooks don't recognise may still be missed; saying "remember this" always works.
 - End conditions are checked at session start, not in the middle of a session.
 - Block patterns are as good as the regex Claude writes; the skill asks for narrow ones.
-- The cues that spot a decision in a message ("from now on", "never", "we decided"…) are English. In other languages Claude still keeps rules through the skill and the session-start note, but the per-message nudge doesn't fire.
+- The cues that spot a decision, a broken rule or a hand-written prohibition ("from now on", "never", "we decided", « désormais », « ne touche pas », « on a décidé avec Paul »…) cover English and French. Rules are kept in the language the person writes in. In other languages Claude still keeps rules through the skill and the session-start note, but the per-message nudge doesn't fire.
 - On Windows the plugin needs Git Bash; with PowerShell only, its hooks can't run.
 - Hand-written lines are read with simple patterns (a negation followed by something in backticks). A line phrased differently isn't watched, and one that names a command loosely can block more than meant; the block message quotes the line so the person can reword it.
 - Stale checks know paths, npm/pnpm/yarn/bun scripts, make targets, just recipes, tox environments, nox sessions and the project's own `python -m` modules. Other tools (cargo aliases, gradle tasks, poetry scripts…) are only checked for the paths they name.
