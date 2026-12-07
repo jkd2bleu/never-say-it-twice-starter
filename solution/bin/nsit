@@ -1,4 +1,5 @@
 #!/bin/sh
 # nsit: keep the project's rules (why, who, where, until). See `nsit --help`.
-here=${0%/*}; [ "$here" = "$0" ] && here=.
+self=$(printf '%s' "$0" | tr '\\' '/')   # Windows: C:\x\bin\launch -> C:/x/bin/launch
+here=${self%/*}; [ "$here" = "$self" ] && here=.
 exec sh "$here/launch" bin/nsit.py "$@"

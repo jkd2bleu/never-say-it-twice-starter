@@ -31,7 +31,7 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
 
 def nsit_cmd():
-    return shlex.quote(NSIT)
+    return shlex.quote(NSIT.replace("\\", "/"))  # forward slashes work in every shell, Git Bash included
 
 
 def emit(event, context=None, system_message=None, **extra):
@@ -263,6 +263,8 @@ def is_own_command(command):
     if "`" in command or "$(" in command or "\n" in command:
         return False
     command = re.sub(r"\s2>(&1|\s*/dev/null)(?=\s|$|[;&|])", " ", command)
+    if "\\" in NSIT:  # Windows: the path as typed with backslashes would lose them in the shell-style split below
+        command = re.sub(re.escape(NSIT), lambda m: NSIT.replace("\\", "/"), command, flags=re.I)
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
