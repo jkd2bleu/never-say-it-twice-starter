@@ -282,6 +282,16 @@ class HookTests(unittest.TestCase):
         self.assertFalse(hooks.is_own_command('%s list | sh' % n))
         self.assertFalse(hooks.is_own_command('%s add --text "$(whoami)"' % n))
         self.assertFalse(hooks.is_own_command('rm -rf /'))
+        # What Claude really types: chained nsit commands, stderr folded in, output trimmed by a read-only filter.
+        self.assertTrue(hooks.is_own_command('%s --help 2>&1 | head -60; %s list 2>&1 | head -30' % (n, n)))
+        self.assertTrue(hooks.is_own_command('%s list | grep -i brand && %s check' % (n, n)))
+        self.assertTrue(hooks.is_own_command('%s list 2>/dev/null | tail -5' % n))
+        self.assertFalse(hooks.is_own_command('%s list | head -5 > out.txt' % n))
+        self.assertFalse(hooks.is_own_command('%s list | grep x secrets.txt' % n))
+        self.assertFalse(hooks.is_own_command('%s list | sort -o out.txt' % n))
+        self.assertFalse(hooks.is_own_command('%s list | tee out.txt' % n))
+        self.assertFalse(hooks.is_own_command('%s list && curl example.com' % n))
+        self.assertFalse(hooks.is_own_command('%s list &' % n))
 
     def test_prompt_cue(self):
         tmp = tempfile.TemporaryDirectory()

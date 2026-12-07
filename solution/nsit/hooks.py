@@ -98,7 +98,7 @@ Keep them current with this command (run it in Bash as a command of its own, not
   {nsit} replace <id> --text "..."   (when a rule changed: never add a rule that contradicts an old one)
   {nsit} block <id> --bash "<regex>" | --path "<glob>"   (a rule that got broken again: block it instead of reminding)
   {nsit} retire <id> --reason "..."  |  {nsit} list
-Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule. Keep one instruction per rule. Write --text and --why in the language the person writes in (French if they write French). If nsit prints a "Reason check", "Scope check", "Source check" or "Text check", act on it at once: fix the reason with the `replace` command it gives: a reason says what goes wrong without the rule. The `remember` skill has the details."""
+Record a rule when the person states a decision, a convention, a preference, a temporary restriction ("until ..."), or corrects you, and when you learn how the project really works after something failed (--kind failure). Not for one-off requests about the current task. Never put secrets (keys, tokens, .env values) in a rule. Run nsit on its own (no other program in the same command); it is approved automatically. If a call is ever refused, run it again alone, plainly: don't record the rule somewhere else instead. Keep one instruction per rule. Write --text and --why in the language the person writes in (French if they write French). If nsit prints a "Reason check", "Scope check", "Source check" or "Text check", act on it at once: fix the reason with the `replace` command it gives: a reason says what goes wrong without the rule. The `remember` skill has the details."""
 
 
 def session_start(data):
@@ -252,10 +252,17 @@ def user_prompt(data):
 _native_path = P.native_path
 
 
+# Read-only filters Claude often pipes nsit's output into (`nsit list | head -30`): they only read stdin.
+_FILTERS = {"head", "tail", "grep", "egrep", "fgrep", "wc", "sort", "uniq", "cut", "cat"}
+
+
 def is_own_command(command):
-    """True when the shell command only runs this plugin's nsit (no pipes, chains, redirects or substitutions)."""
+    """True when the shell command only runs this plugin's nsit: alone, chained with ;, && or || to other nsit
+    commands, with stderr folded in (2>&1) and its output piped into read-only filters (head, grep...).
+    Nothing else: no other program, file redirect or substitution."""
     if "`" in command or "$(" in command or "\n" in command:
         return False
+    command = re.sub(r"\s2>(&1|\s*/dev/null)(?=\s|$|[;&|])", " ", command)
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
@@ -264,9 +271,36 @@ def is_own_command(command):
         return False
     if not tokens:
         return False
+    pipelines, current = [[[]]], None
     for t in tokens:
         if t and all(ch in "();<>|&" for ch in t):
+            if t in (";", "&&", "||"):
+                pipelines.append([[]])
+            elif t == "|":
+                pipelines[-1].append([])
+            else:
+                return False  # redirects to files, subshells, background jobs
+        else:
+            pipelines[-1][-1].append(t)
+    for stages in pipelines:
+        if not stages[0]:
+            if len(stages) == 1:
+                continue  # a trailing ";"
             return False
+        if not _is_nsit(stages[0]):
+            return False
+        for stage in stages[1:]:
+            if not stage or stage[0] not in _FILTERS or any(not a.startswith("-") for a in stage[1:]
+                                                            if stage[0] != "grep"):
+                return False
+            if stage[0] == "grep" and len([a for a in stage[1:] if not a.startswith("-")]) > 1:
+                return False  # grep PATTERN only: no file arguments
+            if stage[0] == "sort" and any(a.startswith(("-o", "--output")) for a in stage[1:]):
+                return False  # sort -o writes a file
+    return True
+
+
+def _is_nsit(tokens):
     first, rest = tokens[0], tokens[1:]
     if first in ("python3", "python", "py", "sh", "bash") and rest:
         if first == "py" and rest[0].startswith("-"):
