@@ -118,13 +118,18 @@ class Store(object):
             old = None if not replaces else old
         stamp = now_iso()
         clear_scope = bool(rule.pop("_clear_scope", False))
+        by_given = bool(rule.pop("_by_given", False))
         if old is not None:
             if normalize(old["text"]) == normalize(rule["text"]):
                 if clear_scope:
                     old["paths"], old["when"] = [], None
-                if rule["source"].get("reported_by") and replaces:
+                if replaces and by_given and rule["source"]["by"] != old["source"].get("by"):
+                    # A corrected source: who decided, and who passed it on (if someone else decided).
                     old["source"]["by"] = rule["source"]["by"]
-                    old["source"]["reported_by"] = rule["source"]["reported_by"]
+                    if rule["source"].get("reported_by"):
+                        old["source"]["reported_by"] = rule["source"]["reported_by"]
+                    else:
+                        old["source"].pop("reported_by", None)
                 # Same rule said again, or only its reason/scope improved: keep one rule and one id.
                 note = re.search(r"\(earlier reason, from (r\d+): (.*)\)\s*$", old.get("why") or "", re.S)
                 for key in ("why", "paths", "when", "until", "enforce", "topic"):

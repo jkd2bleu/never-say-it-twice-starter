@@ -69,8 +69,9 @@ def cmd_add(args, store, clean, replaces=None):
     said_now = last_prompt(store.root)
     by_ignored = None
     if args.by and said_now and normalize_text(args.by) != normalize_text(person(store.root)) \
-            and not any(w in normalize_text(said_now).split() for w in normalize_text(args.by).split()):
-        by_ignored, args.by = args.by, None  # a name the person's message never gave: don't put words in mouths
+            and not set(normalize_text(args.by).split()) & {normalize_text(n) for n in _deciders(said_now)}:
+        # The message doesn't say they decided it ("Maria is rewriting it" names Maria, but the person decided).
+        by_ignored, args.by = args.by, None
     rule = make_rule(
         text=text,
         why=clean(args.why) if args.why else (base or {}).get("why"),
@@ -92,6 +93,8 @@ def cmd_add(args, store, clean, replaces=None):
         scope_dropped, rule["paths"] = rule["paths"], list((base or {}).get("paths") or [])
     if everywhere:
         rule["_clear_scope"] = True
+    if args.by:
+        rule["_by_given"] = True
     me = person(store.root)
     if args.by and normalize_text(args.by) != normalize_text(me):
         rule["source"]["reported_by"] = me  # someone else decided; this person passed it on
@@ -141,8 +144,8 @@ def cmd_add(args, store, clean, replaces=None):
                             ", ".join(rule["paths"]) if rule["paths"] else "the whole project", rule["id"],
                             ",".join(scope_dropped)))
     if by_ignored:
-        print("Source check (%s): --by \"%s\" was ignored: the person's message doesn't name them, so the rule is "
-              "recorded as said by the person you are talking to." % (rule["id"], by_ignored))
+        print("Source check (%s): --by \"%s\" was ignored: the person's message doesn't say they decided it, so "
+              "the rule is recorded as said by the person you are talking to. Nothing to fix." % (rule["id"], by_ignored))
     for note in source_scope_problems(rule, args, said_now, base):
         print(note.replace("<id>", rule["id"]))
     for problem in reason_problems(rule, old if action == "replaced" else None, given_why=bool(args.why)):
@@ -225,14 +228,24 @@ _ERRORISH = re.compile(r"cannot find|can'?t find|not found|no such file|missing 
                        r"\berr(or)?\b[: !]|\bE[A-Z]{4,}\b|failed with|is not recognized|unknown (command|option)|"
                        r"permission denied|no module named|unterminated|syntax ?error|refused|"
                        r"introuvable|aucun fichier ou dossier|commande inconnue|permission refusée|erreur ?:|échec", re.I)
-_OTHER_PERSON = re.compile(r"\b([A-Z][a-z]{2,})(?: (?:and|&) [A-Z][a-z]{2,})? (?:has |have |just )?"
+_OTHER_PERSON = re.compile(r"\b([A-Z][a-z]{2,})(?: (?:and|&) (?:[A-Z][a-z]{2,}|I|me))? (?:has |have |just )?"
                            r"(decided|said|says|wants|agreed|asked|told|insists|ruled|requires|approved)\b")
 # The same in French: "Paul a décidé", "Paul et Awa ont validé", "selon Paul", "on a décidé avec Paul".
 _OTHER_PERSON_FR = re.compile(r"\b([A-ZÉ][a-zéèêëïîôç]{2,})(?: et [A-ZÉ][a-zéèêëïîôç]{2,})? (?:a |ont |vient de |veut |"
                               r"voudrait |préfère |exige |insiste )?(décidé|dit|demandé|validé|tranché|choisi|veut|"
                               r"voudrait|préfère|exige|insiste|refuse|approuvé)\b")
-_WITH_PERSON_FR = re.compile(r"\b(décidé|convenu|validé|tranché|choisi|vu|dit)\b[^.;:]{0,20}?\b(?:avec|par) "
-                             r"([A-ZÉ][a-zéèêëïîôç]{2,})\b|\b(?:[Ss]elon|[Dd]['’]après) ([A-ZÉ][a-zéèêëïîôç]{2,})\b")
+_WITH_PERSON_FR = re.compile(r"\b(décidé|convenu|validé|tranché|choisi|vu|dit|decided|agreed|chose|settled)\b"
+                             r"[^.;:]{0,20}?\b(?:avec|par|with|by) "
+                             r"([A-ZÉ][a-zéèêëïîôç]{2,})\b|\b(?:[Ss]elon|[Dd]['’]après|[Pp]er|[Aa]ccording to) ([A-ZÉ][a-zéèêëïîôç]{2,})\b")
+
+
+def _deciders(said):
+    """Every name the message gives as someone who decided (or decided with the person)."""
+    names = set()
+    for rx in (_OTHER_PERSON, _OTHER_PERSON_FR):
+        names |= {m.group(1) for m in rx.finditer(said or "")}
+    names |= {m.group(2) or m.group(3) for m in _WITH_PERSON_FR.finditer(said or "")}
+    return {n for n in names if n and n not in _NOT_NAMES}
 
 
 def _other_person(said):

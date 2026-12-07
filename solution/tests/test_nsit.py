@@ -308,3 +308,47 @@ class HookTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceTests(Project):
+    def said(self, prompt):
+        from nsit.session import Session
+        s = Session(self.root, "s1")
+        s.data["last_prompt"] = prompt
+        s.save()
+
+    def source(self, rid="r1"):
+        return Store(self.root).get(rid)["source"]
+
+    def test_by_needs_the_message_to_say_they_decided(self):
+        self.said("Leave src/pages/checkout/ alone until the redesign is merged: Maria is rewriting it.")
+        code, out = self.nsit("add", "--text", "Don't edit src/pages/checkout/", "--why", "edits would conflict",
+                              "--by", "Maria")
+        self.assertIn("was ignored", out)
+        self.assertEqual(self.source()["by"], "Test Dev")
+        self.assertNotIn("reported_by", self.source())
+
+    def test_by_kept_when_they_decided(self):
+        for said in ["Priya decided we freeze the API.", "We agreed with Priya to freeze the API.",
+                     "Priya and I decided to freeze the API.", "On a décidé avec Priya de geler l'API."]:
+            self.said(said)
+            code, out = self.nsit("add", "--text", "Freeze the API %d" % len(said), "--why", "clients would break",
+                                  "--by", "Priya")
+            self.assertNotIn("was ignored", out, said)
+            rid = Store(self.root).active()[-1]["id"]
+            self.assertEqual((self.source(rid)["by"], self.source(rid)["reported_by"]), ("Priya", "Test Dev"), said)
+
+    def test_replace_corrects_the_source_in_place(self):
+        self.said("Priya decided we freeze the API.")
+        self.nsit("add", "--text", "Freeze the API", "--why", "clients would break", "--by", "Priya")
+        self.nsit("replace", "r1", "--text", "Freeze the API", "--by", "Test Dev")
+        self.assertEqual(self.source()["by"], "Test Dev")
+        self.assertNotIn("reported_by", self.source())
+        self.assertEqual([r["id"] for r in Store(self.root).active()], ["r1"])
+
+    def test_replace_without_by_keeps_the_source(self):
+        self.said("Priya decided we freeze the API.")
+        self.nsit("add", "--text", "Freeze the API", "--why", "clients would break", "--by", "Priya")
+        self.said("Also: the reason is the mobile app can't update quickly.")
+        self.nsit("replace", "r1", "--text", "Freeze the API", "--why", "the mobile app can't update quickly")
+        self.assertEqual((self.source()["by"], self.source()["reported_by"]), ("Priya", "Test Dev"))
